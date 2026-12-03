@@ -16,6 +16,7 @@ from curator.sources import (
     load_channels,
     normalize_channel_url,
     parse_socialcrawl_instagram_items,
+    select_socialcrawl_youtube_streams,
 )
 from curator.thumbnail import render_thumbnail
 
@@ -163,6 +164,21 @@ class CuratorTests(unittest.TestCase):
         self.assertEqual(items[0].video_id, "DgfRuINsavl")
         self.assertEqual(items[0].direct_media_url, "https://cdn.example.com/video.mp4")
         self.assertEqual(items[0].title, "Cozy Wooden Music Box")
+
+    def test_select_socialcrawl_youtube_streams(self) -> None:
+        videos = [
+            {"itag": 18, "mimeType": 'video/mp4; codecs="avc1.42001E, mp4a.40.2"', "height": 360, "bitrate": 500000, "url": "https://v/18"},
+            {"itag": 137, "mimeType": 'video/mp4; codecs="avc1.640028"', "height": 1080, "bitrate": 3400000, "url": "https://v/137"},
+            {"itag": 399, "mimeType": 'video/mp4; codecs="av01.0.08M.08"', "height": 1080, "bitrate": 2100000, "url": "https://v/399"},
+        ]
+        audios = [
+            {"itag": 251, "mimeType": 'audio/webm; codecs="opus"', "bitrate": 160000, "url": "https://a/251"},
+            {"itag": 140, "mimeType": 'audio/mp4; codecs="mp4a.40.2"', "bitrate": 128000, "url": "https://a/140"},
+        ]
+        v_url, a_url, muxed_url = select_socialcrawl_youtube_streams(videos, audios)
+        self.assertEqual(v_url, "https://v/137")
+        self.assertEqual(a_url, "https://a/140")
+        self.assertEqual(muxed_url, "https://v/18")
 
 
 if __name__ == "__main__":
