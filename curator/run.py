@@ -1,0 +1,165 @@
+"""CLI entry point for the daily social video curator."""
+
+import argparse
+from datetime import datetime
+from pathlib import Path
+import re
+import shutil
+import sys
+
+from .config import Config
+from .google_auth import connect_all
+from .history import posted_keys, record_post
+from .metadata import generate_metadata
+from .publish import ensure_folder, upload_drive, upload_youtube
+from .sources import download_video_url, load_channels, pick_and_download
+from .thumbnail import render_thumbnail
+
+
+def _safe_filename(name: str, fallback: str = "video") -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9._ -]+", "", name).strip()
+    cleaned = re.sub(r"\s+", "_", cleaned)[:80]
+    return cleaned or fallback
+
+
+def _run_check(config: Config) -> int:
+    print("Checking configuration...")
+    print(f"- ffmpeg: {shutil.which('ffmpeg') or 'MISSING'}")
+    print(f"- ffprobe: {shutil.which('ffprobe') or 'MISSING'}")
+    print(f"- Bedrock token: {'configured' if config.bedrock_token else 'MISSING (will use fallback text)'}")
+    print(f"- Google client secret: {config.client_secret} ({'exists' if config.client_secret.exists() else 'MISSING'})")
+    print(f"- YouTube token: {config.youtube_token} ({'exists' if config.youtube_token.exists() else 'MISSING'})")
+    print(f"- Drive token: {config.drive_token} ({'exists' if config.drive_token.exists() else 'MISSING'})")
+    print(f"- Post to Drive: {config.post_to_drive}")
+    print(f"- Post to YouTube: {config.post_to_youtube} (privacy={config.youtube_privacy})")
+
+    try:
+        _, channels = load_channels(config)
+        print(f"- Enabled channels: {len(channels)}")
+        for ch in channels:
+            print(f"    * [{ch.platform}] {ch.name} -> {ch.url}")
+    except Exception as exc:
+        print(f"- Channels error: {exc}")
+        return 1
+
+    gaps = config.missing(need_google=config.post_to_drive or config.post_to_youtube)
+    if gaps:
+        print("Configuration gaps:")
+        for gap in gaps:
+            print(f"  - {gap}")
+        return 1
+    if not channels:
+        print("Warning: 0 enabled channels in channels.json. Add channels and set enabled: true.")
+        return 1
+    print("All checks passed.")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Randomly pick a public YouTube/Instagram channel, download a video, package it, and upload to Drive & YouTube."
+    )
+    parser.add_argument("--check", action="store_true", help="Verify tools, tokens, and channels.")
+    parser.add_argument("--auth", action="store_true", help="Run Google OAuth sign-in for YouTube and Drive.")
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Download and generate title/description/thumbnail locally without uploading or updating history.",
+    )
+    parser.add_argument("--url", help="Download and package a specific YouTube or Instagram video URL.")
+    parser.add_argument("--platform", choices=["youtube", "instagram"], help="Filter channel selection to one platform.")
+    parser.add_argument("--no-ai", action="store_true", help="Skip Amazon Bedrock and use source metadata fallback.")
+    args = parser.parse_args(argv)
+
+    config = Config()
+
+    if args.auth:
+        connect_all(config)
+        return 0
+
+    if args.check:
+        return _run_check(config)
+
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        print("ffmpeg and ffprobe are required on PATH.", file=sys.stderr)
+        return 1
+
+    need_google = (not args.dry_run) and (config.post_to_drive or config.post_to_youtube)
+    gaps = config.missing(need_google=need_google)
+    if gaps:
+        for gap in gaps:
+            print(f"Error: {gap}", file=sys.stderr)
+        return 1
+
+    known_keys = posted_keys(config.history_path)
+
+    if args.url:
+        video = download_video_url(config, args.url)
+    else:
+        video = pick_and_download(
+            config,
+            known_keys,
+            platform_filter=args.platform,
+        )
+
+    print(f"Downloaded: {video.file_path} ({video.channel_name} / {video.platform})")
+
+    metadata = generate_metadata(config, video, use_ai=not args.no_ai)
+    print(f"Title ({metadata.model_used}): {metadata.title}")
+    print(f"Thumbnail headline: {metadata.thumbnail_headline}")
+
+    thumb_path = video.file_path.with_suffix(".thumb.jpg")
+    kicker = f"{video.platform} · {video.channel_name}"
+    render_thumbnail(video.file_path, metadata.thumbnail_headline, kicker, thumb_path)
+    print(f"Thumbnail rendered: {thumb_path}")
+
+    if args.dry_run:
+        print("\n--- DRY RUN DESCRIPTION ---")
+        print(metadata.description)
+        print(f"Tags: {', '.join(metadata.tags)}")
+        print("Dry run complete. Nothing was uploaded or added to posted_history.json.")
+        return 0
+
+    date_stamp = datetime.now().strftime("%Y-%m-%d")
+    base_name = _safe_filename(metadata.title, fallback=video.video_id)
+
+    drive_video_id: str | None = None
+    drive_thumb_id: str | None = None
+    if config.post_to_drive:
+        folder_id = ensure_folder(config)
+        drive_video_id = upload_drive(
+            config,
+            video.file_path,
+            folder_id,
+            remote_name=f"{date_stamp}_{base_name}.mp4",
+        )
+        drive_thumb_id = upload_drive(
+            config,
+            thumb_path,
+            folder_id,
+            remote_name=f"{date_stamp}_{base_name}_thumb.jpg",
+        )
+        print(f"Uploaded to Google Drive: video_id={drive_video_id}, thumb_id={drive_thumb_id}")
+
+    youtube_video_id: str | None = None
+    if config.post_to_youtube:
+        youtube_video_id = upload_youtube(config, video.file_path, thumb_path, metadata)
+        print(f"Uploaded to YouTube: https://www.youtube.com/watch?v={youtube_video_id}")
+
+    record_post(
+        config.history_path,
+        key=video.history_key,
+        platform=video.platform,
+        channel_name=video.channel_name,
+        source_url=video.source_url,
+        title=metadata.title,
+        drive_video_id=drive_video_id,
+        drive_thumb_id=drive_thumb_id,
+        youtube_video_id=youtube_video_id,
+    )
+    print(f"Recorded {video.history_key} in {config.history_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

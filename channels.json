@@ -1,0 +1,58 @@
+{
+  "selection": {
+    "recent_pool_size": 15,
+    "max_duration_seconds": 0,
+    "retry_other_channels_on_failure": true
+  },
+  "channels": [
+    {
+      "name": "Stories of Mano",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@StoriesofMano/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "Alex Clips 3",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@Alex_clips_3/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "Anduke Mari",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@AndukeMari/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "Ammamaa Kathaalu",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@AmmamaaKathaalu/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "storynungs",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/storynungs/",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "aicreate148",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/aicreate148/",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "toonmagicai_13",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/toonmagicai_13/",
+      "niche": "stories",
+      "enabled": true
+    }
+  ]
+}

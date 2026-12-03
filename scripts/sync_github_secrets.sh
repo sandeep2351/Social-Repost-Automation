@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Sync existing secrets from ../youtube-agent-skill/automation into the current
+# GitHub repository's Actions secrets using gh CLI (never prints secret values).
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
+SHARED_DIR="${SHARED_AUTOMATION_DIR:-${PROJECT_DIR}/../youtube-agent-skill/automation}"
+SECRETS_DIR="${SHARED_DIR}/secrets"
+SHARED_ENV="${SHARED_DIR}/.env"
+
+for file in client_secret.json youtube_token.json drive_token.json; do
+  if [[ ! -f "${SECRETS_DIR}/${file}" ]]; then
+    echo "Missing ${SECRETS_DIR}/${file}" >&2
+    exit 1
+  fi
+done
+
+if [[ ! -f "${SHARED_ENV}" ]]; then
+  echo "Missing ${SHARED_ENV}" >&2
+  exit 1
+fi
+
+gh secret set GOOGLE_CLIENT_SECRET_JSON < "${SECRETS_DIR}/client_secret.json"
+gh secret set YOUTUBE_TOKEN_JSON < "${SECRETS_DIR}/youtube_token.json"
+gh secret set DRIVE_TOKEN_JSON < "${SECRETS_DIR}/drive_token.json"
+
+python3 - "${SHARED_ENV}" << 'PY'
+import subprocess
+import sys
+from pathlib import Path
+
+env_path = Path(sys.argv[1])
+vals = {}
+for raw in env_path.read_text(encoding="utf-8").splitlines():
+    line = raw.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        continue
+    if line.startswith("export "):
+        line = line[len("export "):].strip()
+    k, v = line.split("=", 1)
+    vals[k.strip()] = v.strip().strip('"').strip("'")
+
+for key in ("AWS_BEARER_TOKEN_BEDROCK", "DRIVE_FOLDER_ID", "YOUTUBE_PRIVACY"):
+    val = vals.get(key, "").strip()
+    if val:
+        subprocess.run(["gh", "secret", "set", key], input=val, text=True, check=True)
+        print(f"Synced GitHub secret: {key}")
+PY
+
+echo "Synced Google and Bedrock secrets from ${SHARED_DIR} to GitHub repository secrets."

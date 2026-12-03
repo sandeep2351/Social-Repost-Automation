@@ -1,0 +1,25 @@
+# Python
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Secrets & local config
+.env
+secrets/
+cookies/
+
+# Generated media & logs
+output/
+logs/
+*.mp4
+*.mkv
+*.webm
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.part
+
+# OS
+.DS_Store

@@ -1,0 +1,142 @@
+# Runs once daily at 10:00 AM IST (04:30 UTC) on GitHub's cloud runner,
+# so it keeps working even when your Mac is turned off.
+name: Daily Social Video Repost
+
+on:
+  schedule:
+    - cron: "30 4 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry run (download + generate metadata/thumbnail only, no upload)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+      platform:
+        description: "Optional platform filter"
+        required: false
+        default: "any"
+        type: choice
+        options:
+          - "any"
+          - "youtube"
+          - "instagram"
+
+concurrency:
+  group: daily-social-repost
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  curate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ffmpeg, fonts, and Python dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          python -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install -r requirements.txt
+
+      - name: Configure environment and secrets
+        env:
+          AWS_BEARER_TOKEN_BEDROCK: ${{ secrets.AWS_BEARER_TOKEN_BEDROCK }}
+          GOOGLE_CLIENT_SECRET_JSON: ${{ secrets.GOOGLE_CLIENT_SECRET_JSON }}
+          YOUTUBE_TOKEN_JSON: ${{ secrets.YOUTUBE_TOKEN_JSON }}
+          DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
+          DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
+          YOUTUBE_PRIVACY: ${{ secrets.YOUTUBE_PRIVACY }}
+          IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
+          YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
+        run: |
+          python - << 'PY'
+          import os
+          from pathlib import Path
+
+          required = [
+              "GOOGLE_CLIENT_SECRET_JSON",
+              "YOUTUBE_TOKEN_JSON",
+              "DRIVE_TOKEN_JSON",
+          ]
+          missing = [name for name in required if not os.environ.get(name, "").strip()]
+          if missing:
+              raise SystemExit("Missing required GitHub secrets: " + ", ".join(missing))
+
+          secrets_dir = Path("secrets")
+          secrets_dir.mkdir(parents=True, exist_ok=True)
+          (secrets_dir / "client_secret.json").write_text(os.environ["GOOGLE_CLIENT_SECRET_JSON"], encoding="utf-8")
+          (secrets_dir / "youtube_token.json").write_text(os.environ["YOUTUBE_TOKEN_JSON"], encoding="utf-8")
+          (secrets_dir / "drive_token.json").write_text(os.environ["DRIVE_TOKEN_JSON"], encoding="utf-8")
+
+          privacy = os.environ.get("YOUTUBE_PRIVACY", "").strip() or "private"
+          lines = [
+              f"AWS_BEARER_TOKEN_BEDROCK={os.environ.get('AWS_BEARER_TOKEN_BEDROCK', '').strip()}",
+              "BEDROCK_REGION=ap-southeast-2",
+              "MODEL_TITLE=amazon.nova-micro-v1:0",
+              "MODEL_METADATA=au.anthropic.claude-haiku-4-5-20251001-v1:0",
+              "GOOGLE_CLIENT_SECRET=secrets/client_secret.json",
+              "YOUTUBE_TOKEN=secrets/youtube_token.json",
+              "DRIVE_TOKEN=secrets/drive_token.json",
+              "POST_TO_DRIVE=yes",
+              "POST_TO_YOUTUBE=yes",
+              f"YOUTUBE_PRIVACY={privacy}",
+              "DRIVE_FOLDER_NAME=Curated Reposts",
+          ]
+
+          folder_id = os.environ.get("DRIVE_FOLDER_ID", "").strip()
+          if folder_id:
+              lines.append(f"DRIVE_FOLDER_ID={folder_id}")
+
+          cookies_dir = Path("cookies")
+          cookies_dir.mkdir(parents=True, exist_ok=True)
+          if os.environ.get("IG_COOKIES_TXT", "").strip():
+              ig_path = cookies_dir / "instagram.txt"
+              ig_path.write_text(os.environ["IG_COOKIES_TXT"], encoding="utf-8")
+              lines.append(f"IG_COOKIES_FILE={ig_path}")
+          if os.environ.get("YT_COOKIES_TXT", "").strip():
+              yt_path = cookies_dir / "youtube.txt"
+              yt_path.write_text(os.environ["YT_COOKIES_TXT"], encoding="utf-8")
+              lines.append(f"YT_COOKIES_FILE={yt_path}")
+
+          Path(".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+
+      - name: Run daily curator
+        env:
+          DRY_RUN: ${{ inputs.dry_run || 'false' }}
+          PLATFORM: ${{ inputs.platform || 'any' }}
+        run: |
+          args=()
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          fi
+          if [ "$PLATFORM" != "any" ]; then
+            args+=(--platform "$PLATFORM")
+          fi
+          .venv/bin/python -m curator.run "${args[@]}"
+
+      - name: Save posted history so videos are never duplicated
+        if: ${{ inputs.dry_run != 'true' }}
+        run: |
+          git config user.name "Social Curator Schedule"
+          git config user.email "actions@users.noreply.github.com"
+          git add -- state/posted_history.json
+          if [ -f state/drive_folder_id.txt ]; then
+            git add -- state/drive_folder_id.txt
+          fi
+          git diff --cached --quiet && exit 0
+          git commit -m "Record curated video repost"
+          git push

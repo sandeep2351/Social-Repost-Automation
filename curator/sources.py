@@ -1,0 +1,470 @@
+"""Discover and download public YouTube and Instagram videos."""
+
+from dataclasses import dataclass, field
+import http.cookiejar
+import json
+from pathlib import Path
+import random
+import re
+import urllib.error
+import urllib.request
+from urllib.parse import urlparse, urlunparse
+
+import yt_dlp
+
+from .config import Config
+
+
+@dataclass
+class ChannelSource:
+    name: str
+    platform: str  # "youtube" or "instagram"
+    url: str
+    niche: str = ""
+    enabled: bool = True
+
+
+@dataclass
+class CandidateVideo:
+    platform: str
+    video_id: str
+    url: str
+    title: str
+    description: str
+    uploader: str
+    duration: float | None
+    channel: ChannelSource
+
+
+@dataclass
+class DownloadedVideo:
+    platform: str
+    video_id: str
+    source_url: str
+    channel_name: str
+    channel_url: str
+    niche: str
+    original_title: str
+    original_description: str
+    uploader: str
+    duration: float | None
+    tags: list[str] = field(default_factory=list)
+    file_path: Path = Path()
+
+    @property
+    def history_key(self) -> str:
+        return f"{self.platform}:{self.video_id}"
+
+
+def load_channels(config: Config, *, platform_filter: str | None = None) -> tuple[dict, list[ChannelSource]]:
+    """Load selection rules and enabled channels from channels.json."""
+    if not config.channels_path.exists():
+        raise FileNotFoundError(f"Missing channels config at {config.channels_path}")
+    raw = json.loads(config.channels_path.read_text(encoding="utf-8"))
+    selection = raw.get("selection") or {}
+    channels: list[ChannelSource] = []
+    for item in raw.get("channels") or []:
+        if not isinstance(item, dict):
+            continue
+        if not item.get("enabled", True):
+            continue
+        platform = str(item.get("platform", "")).strip().lower()
+        url = normalize_channel_url(platform, str(item.get("url", "")).strip())
+        if platform not in {"youtube", "instagram"} or not url:
+            continue
+        if platform_filter and platform != platform_filter.lower():
+            continue
+        channels.append(
+            ChannelSource(
+                name=str(item.get("name") or url).strip(),
+                platform=platform,
+                url=url,
+                niche=str(item.get("niche") or "").strip(),
+                enabled=True,
+            )
+        )
+    return selection, channels
+
+
+def normalize_channel_url(platform: str, raw_url: str) -> str:
+    """Allow either full URLs or @handles in channels.json and strip tracking query params."""
+    if not raw_url:
+        return ""
+    if raw_url.startswith("http://") or raw_url.startswith("https://"):
+        parsed = urlparse(raw_url)
+        # Keep query string only for playlist URLs (?list=...).
+        query = parsed.query if "list=" in parsed.query else ""
+        cleaned = urlunparse((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", query, ""))
+        return cleaned.rstrip("/")
+    handle = raw_url.lstrip("@").strip("/")
+    if platform == "youtube":
+        return f"https://www.youtube.com/@{handle}"
+    if platform == "instagram":
+        return f"https://www.instagram.com/{handle}/"
+    return raw_url
+
+
+def infer_platform(url: str) -> str:
+    host = urlparse(url).netloc.lower()
+    if "instagram.com" in host:
+        return "instagram"
+    if "youtube.com" in host or "youtu.be" in host:
+        return "youtube"
+    raise ValueError(f"Unsupported platform URL: {url}")
+
+
+def _ydl_base_opts(config: Config, platform: str) -> dict:
+    opts: dict = {
+        "quiet": True,
+        "no_warnings": True,
+        "ignoreerrors": True,
+        "retries": 3,
+        "socket_timeout": 30,
+    }
+    cookie_file = config.ig_cookies_file if platform == "instagram" else config.yt_cookies_file
+    if cookie_file and cookie_file.exists():
+        opts["cookiefile"] = str(cookie_file)
+    return opts
+
+
+def _youtube_feed_urls(channel_url: str) -> list[str]:
+    lowered = channel_url.rstrip("/").lower()
+    if any(lowered.endswith(suffix) for suffix in ("/videos", "/shorts", "/streams", "/playlists")):
+        return [channel_url]
+    if "list=" in lowered:
+        return [channel_url]
+    base = channel_url.rstrip("/")
+    return [f"{base}/videos", f"{base}/shorts"]
+
+
+def _flatten_entries(info: dict | None) -> list[dict]:
+    """Recursively unwrap yt-dlp playlist/tab dicts into video entries."""
+    if not info or not isinstance(info, dict):
+        return []
+    entries = info.get("entries")
+    if not entries:
+        return [info] if info.get("id") else []
+    collected: list[dict] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("entries"):
+            collected.extend(_flatten_entries(entry))
+        elif entry.get("id"):
+            collected.append(entry)
+    return collected
+
+
+def _fetch_youtube_candidates(
+    config: Config, channel: ChannelSource, pool_size: int, max_duration: int
+) -> list[CandidateVideo]:
+    opts = _ydl_base_opts(config, "youtube")
+    opts.update({"extract_flat": True, "playlistend": pool_size})
+    candidates: list[CandidateVideo] = []
+    seen_ids: set[str] = set()
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        for feed_url in _youtube_feed_urls(channel.url):
+            try:
+                info = ydl.extract_info(feed_url, download=False)
+            except Exception:
+                continue
+            for entry in _flatten_entries(info):
+                vid = str(entry.get("id") or "").strip()
+                if not vid or vid in seen_ids:
+                    continue
+                if entry.get("live_status") in {"is_live", "is_upcoming"}:
+                    continue
+                duration = entry.get("duration")
+                if max_duration > 0 and isinstance(duration, (int, float)) and duration > max_duration:
+                    continue
+                seen_ids.add(vid)
+                video_url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
+                if not video_url.startswith("http"):
+                    video_url = f"https://www.youtube.com/watch?v={vid}"
+                candidates.append(
+                    CandidateVideo(
+                        platform="youtube",
+                        video_id=vid,
+                        url=video_url,
+                        title=str(entry.get("title") or "").strip(),
+                        description=str(entry.get("description") or "").strip(),
+                        uploader=str(entry.get("uploader") or entry.get("channel") or channel.name).strip(),
+                        duration=float(duration) if isinstance(duration, (int, float)) else None,
+                        channel=channel,
+                    )
+                )
+    return candidates[:pool_size]
+
+
+def _instagram_username(channel_url: str) -> str:
+    path = urlparse(channel_url).path.strip("/")
+    if not path:
+        return ""
+    return path.split("/")[0]
+
+
+def _fetch_instagram_web_fallback(
+    config: Config, channel: ChannelSource, pool_size: int
+) -> list[CandidateVideo]:
+    """Fallback for public Instagram profiles via web_profile_info (uses IG_COOKIES_FILE if set)."""
+    username = _instagram_username(channel.url)
+    if not username:
+        return []
+    api_url = f"https://www.instagram.com/api/v1/users/web_profile_info/?username={username}"
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+        ),
+        "x-ig-app-id": "936619743392459",
+        "Accept": "application/json",
+        "Referer": f"https://www.instagram.com/{username}/",
+    }
+    opener = urllib.request.build_opener()
+    if config.ig_cookies_file and config.ig_cookies_file.exists():
+        jar = http.cookiejar.MozillaCookieJar(str(config.ig_cookies_file))
+        jar.load(ignore_discard=True, ignore_expires=True)
+        opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
+        for cookie in jar:
+            if cookie.name == "csrftoken" and "instagram.com" in cookie.domain:
+                headers["x-csrftoken"] = cookie.value
+                break
+
+    req = urllib.request.Request(api_url, headers=headers)
+    try:
+        with opener.open(req, timeout=20) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+    except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError):
+        return []
+
+    user = (payload.get("data") or {}).get("user") or {}
+    edges = ((user.get("edge_owner_to_timeline_media") or {}).get("edges")) or []
+    candidates: list[CandidateVideo] = []
+    for edge in edges:
+        node = edge.get("node") or {}
+        if not node.get("is_video"):
+            continue
+        shortcode = str(node.get("shortcode") or "").strip()
+        if not shortcode:
+            continue
+        caption_edges = ((node.get("edge_media_to_caption") or {}).get("edges")) or []
+        caption = ""
+        if caption_edges:
+            caption = str(((caption_edges[0] or {}).get("node") or {}).get("text") or "").strip()
+        duration = node.get("video_duration")
+        candidates.append(
+            CandidateVideo(
+                platform="instagram",
+                video_id=shortcode,
+                url=f"https://www.instagram.com/reel/{shortcode}/",
+                title=(caption.splitlines()[0][:80] if caption else f"{channel.name} Reel"),
+                description=caption,
+                uploader=username,
+                duration=float(duration) if isinstance(duration, (int, float)) else None,
+                channel=channel,
+            )
+        )
+        if len(candidates) >= pool_size:
+            break
+    return candidates
+
+
+def _fetch_instagram_candidates(
+    config: Config, channel: ChannelSource, pool_size: int, max_duration: int
+) -> list[CandidateVideo]:
+    opts = _ydl_base_opts(config, "instagram")
+    opts.update({"extract_flat": True, "playlistend": pool_size})
+    candidates: list[CandidateVideo] = []
+    seen_ids: set[str] = set()
+
+    feed_urls = [channel.url]
+    if not channel.url.rstrip("/").endswith("/reels"):
+        feed_urls.insert(0, f"{channel.url.rstrip('/')}/reels/")
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        for feed_url in feed_urls:
+            try:
+                info = ydl.extract_info(feed_url, download=False)
+            except Exception:
+                continue
+            for entry in _flatten_entries(info):
+                vid = str(entry.get("id") or "").strip()
+                if not vid or vid in seen_ids:
+                    continue
+                duration = entry.get("duration")
+                if max_duration > 0 and isinstance(duration, (int, float)) and duration > max_duration:
+                    continue
+                seen_ids.add(vid)
+                video_url = str(entry.get("webpage_url") or entry.get("url") or "").strip()
+                if not video_url.startswith("http"):
+                    video_url = f"https://www.instagram.com/reel/{vid}/"
+                candidates.append(
+                    CandidateVideo(
+                        platform="instagram",
+                        video_id=vid,
+                        url=video_url,
+                        title=str(entry.get("title") or "").strip(),
+                        description=str(entry.get("description") or "").strip(),
+                        uploader=str(entry.get("uploader") or channel.name).strip(),
+                        duration=float(duration) if isinstance(duration, (int, float)) else None,
+                        channel=channel,
+                    )
+                )
+            if candidates:
+                break
+
+    if not candidates:
+        candidates = _fetch_instagram_web_fallback(config, channel, pool_size)
+        if max_duration > 0:
+            candidates = [
+                c for c in candidates if c.duration is None or c.duration <= max_duration
+            ]
+    if not candidates and not (config.ig_cookies_file and config.ig_cookies_file.exists()):
+        print(
+            f"Note: {channel.name} returned no public reels anonymously. "
+            "Instagram profile feeds usually require IG_COOKIES_FILE (or IG_COOKIES_TXT in GitHub Secrets)."
+        )
+    return candidates[:pool_size]
+
+
+def fetch_channel_candidates(
+    config: Config, channel: ChannelSource, pool_size: int = 15, max_duration: int = 0
+) -> list[CandidateVideo]:
+    if channel.platform == "youtube":
+        return _fetch_youtube_candidates(config, channel, pool_size, max_duration)
+    if channel.platform == "instagram":
+        return _fetch_instagram_candidates(config, channel, pool_size, max_duration)
+    raise ValueError(f"Unsupported platform: {channel.platform}")
+
+
+def _sanitize_stem(value: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9_-]+", "_", value).strip("_")
+    return cleaned or "video"
+
+
+def download_video_url(
+    config: Config,
+    url: str,
+    *,
+    platform: str | None = None,
+    channel: ChannelSource | None = None,
+    output_dir: Path | None = None,
+) -> DownloadedVideo:
+    """Download a single YouTube or Instagram video as MP4 and return metadata + path."""
+    resolved_platform = platform or infer_platform(url)
+    target_dir = output_dir or config.output_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+
+    opts = _ydl_base_opts(config, resolved_platform)
+    opts.update(
+        {
+            "noplaylist": True,
+            "format": (
+                "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
+                "best[ext=mp4]/best"
+            ),
+            "merge_output_format": "mp4",
+            "outtmpl": str(target_dir / f"{resolved_platform}_%(id)s.%(ext)s"),
+            "ignoreerrors": False,
+        }
+    )
+
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError(f"yt-dlp returned no metadata for {url}")
+        if info.get("entries"):
+            info = next((e for e in info["entries"] if e), None)
+            if not info:
+                raise RuntimeError(f"No downloadable entry found in {url}")
+        prepared = Path(ydl.prepare_filename(info))
+        mp4_path = prepared.with_suffix(".mp4")
+        final_path = mp4_path if mp4_path.exists() else prepared
+
+    if not final_path.exists() or final_path.stat().st_size == 0:
+        raise FileNotFoundError(f"Downloaded video file missing or empty: {final_path}")
+
+    vid = str(info.get("id") or _sanitize_stem(url)).strip()
+    uploader = str(info.get("uploader") or info.get("channel") or "").strip()
+    ch_name = channel.name if channel else (uploader or resolved_platform.title())
+    ch_url = channel.url if channel else str(info.get("channel_url") or info.get("uploader_url") or url)
+    niche = channel.niche if channel else ""
+
+    raw_tags = info.get("tags") or []
+    tags = [str(t).strip() for t in raw_tags if isinstance(t, str) and t.strip()][:15]
+
+    return DownloadedVideo(
+        platform=resolved_platform,
+        video_id=vid,
+        source_url=str(info.get("webpage_url") or url).strip(),
+        channel_name=ch_name,
+        channel_url=ch_url,
+        niche=niche,
+        original_title=str(info.get("title") or "").strip(),
+        original_description=str(info.get("description") or "").strip(),
+        uploader=uploader or ch_name,
+        duration=float(info["duration"]) if isinstance(info.get("duration"), (int, float)) else None,
+        tags=tags,
+        file_path=final_path,
+    )
+
+
+def pick_and_download(
+    config: Config,
+    posted_keys: set[str],
+    *,
+    platform_filter: str | None = None,
+    rng: random.Random | None = None,
+) -> DownloadedVideo:
+    """Randomly pick a channel, pick a random recent unposted video, and download it."""
+    selection, channels = load_channels(config, platform_filter=platform_filter)
+    if not channels:
+        raise RuntimeError(
+            f"No enabled channels found in {config.channels_path}. "
+            "Add your public YouTube/Instagram channels and set enabled: true."
+        )
+
+    pool_size = max(1, int(selection.get("recent_pool_size", 15)))
+    max_duration = max(0, int(selection.get("max_duration_seconds", 0)))
+    retry_others = bool(selection.get("retry_other_channels_on_failure", True))
+
+    rand = rng or random.Random()
+    order = list(channels)
+    rand.shuffle(order)
+    if not retry_others:
+        order = order[:1]
+
+    errors: list[str] = []
+    for channel in order:
+        print(f"Checking channel: {channel.name} ({channel.platform}) -> {channel.url}")
+        try:
+            candidates = fetch_channel_candidates(
+                config, channel, pool_size=pool_size, max_duration=max_duration
+            )
+        except Exception as exc:
+            errors.append(f"{channel.name}: {exc}")
+            continue
+
+        unposted = [c for c in candidates if f"{c.platform}:{c.video_id}" not in posted_keys]
+        if not unposted:
+            errors.append(f"{channel.name}: no unposted videos found in top {pool_size}")
+            continue
+
+        rand.shuffle(unposted)
+        for pick in unposted:
+            print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
+            try:
+                return download_video_url(
+                    config,
+                    pick.url,
+                    platform=pick.platform,
+                    channel=channel,
+                )
+            except Exception as exc:
+                errors.append(f"{channel.name} ({pick.video_id}): {exc}")
+                continue
+
+    detail = "; ".join(errors) if errors else "unknown error"
+    raise RuntimeError(f"Could not download any unposted video from configured channels: {detail}")
