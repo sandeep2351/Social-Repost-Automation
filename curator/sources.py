@@ -6,9 +6,7 @@ import json
 from pathlib import Path
 import random
 import re
-import subprocess
 import urllib.error
-import urllib.parse
 import urllib.request
 from urllib.parse import urlparse, urlunparse
 
@@ -455,201 +453,12 @@ def _sanitize_stem(value: str) -> str:
     return cleaned or "video"
 
 
-def _socialcrawl_get(config: Config, path: str) -> dict:
-    req = urllib.request.Request(
-        f"https://www.socialcrawl.dev{path}",
-        headers={
-            "x-api-key": config.socialcrawl_api_key,
-            "Accept": "application/json",
-            "User-Agent": "social-repost-automation/1.0",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        return json.loads(resp.read().decode("utf-8"))
-
-
-def _stream_to_file(url: str, dest: Path, *, referer: str = "") -> Path:
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
-        )
-    }
-    if referer:
-        headers["Referer"] = referer
-    req = urllib.request.Request(url, headers=headers)
-    with urllib.request.urlopen(req, timeout=90) as resp, dest.open("wb") as handle:
-        while True:
-            chunk = resp.read(65536)
-            if not chunk:
-                break
-            handle.write(chunk)
-    if not dest.exists() or dest.stat().st_size == 0:
-        raise FileNotFoundError(f"Downloaded stream file is missing or empty: {dest}")
-    return dest
-
-
-def select_socialcrawl_youtube_streams(
-    video_items: list[dict], audio_items: list[dict]
-) -> tuple[str, str, str]:
-    """Return (video_url, audio_url, muxed_url) from SocialCrawl youtube/video/files + audio."""
-    muxed_url = ""
-    best_video_url = ""
-    best_video_score = -1
-
-    for item in video_items:
-        if not isinstance(item, dict) or not item.get("url"):
-            continue
-        mime = str(item.get("mimeType") or "").lower()
-        height = int(item.get("height") or 0)
-        bitrate = int(item.get("bitrate") or 0)
-        is_mp4 = "video/mp4" in mime
-        has_audio = "mp4a" in mime or item.get("audioQuality") is not None
-        if is_mp4 and has_audio and not muxed_url:
-            muxed_url = str(item["url"])
-        if is_mp4 and not has_audio:
-            # Prefer H.264 (avc1) up to 1080p for universal YouTube/ffmpeg compatibility.
-            codec_bonus = 2000 if "avc1" in mime else 0
-            capped_h = min(height, 1920)
-            score = codec_bonus + capped_h * 10 + min(bitrate // 100000, 9)
-            if score > best_video_score:
-                best_video_score = score
-                best_video_url = str(item["url"])
-
-    best_audio_url = ""
-    best_audio_score = -1
-    for item in audio_items:
-        if not isinstance(item, dict) or not item.get("url"):
-            continue
-        mime = str(item.get("mimeType") or "").lower()
-        bitrate = int(item.get("bitrate") or 0)
-        mp4_bonus = 1000000 if "audio/mp4" in mime else 0
-        score = mp4_bonus + bitrate
-        if score > best_audio_score:
-            best_audio_score = score
-            best_audio_url = str(item["url"])
-
-    return best_video_url, best_audio_url, muxed_url
-
-
-def _extract_youtube_id(url: str) -> str:
-    match = re.search(r"(?:v=|/shorts/|youtu\.be/|/embed/)([A-Za-z0-9_-]{11})", url or "")
-    return match.group(1) if match else _sanitize_stem(url)
-
-
-def _download_youtube_socialcrawl(
-    config: Config,
-    url: str,
-    *,
-    channel: ChannelSource | None = None,
-    candidate: CandidateVideo | None = None,
-    output_dir: Path | None = None,
-) -> DownloadedVideo:
-    """Fallback YouTube downloader via SocialCrawl when yt-dlp hits datacenter bot checks."""
-    target_dir = output_dir or config.output_dir
-    target_dir.mkdir(parents=True, exist_ok=True)
-    vid = candidate.video_id if candidate else _extract_youtube_id(url)
-    canonical_url = f"https://www.youtube.com/watch?v={vid}"
-    encoded = urllib.parse.quote(canonical_url, safe="")
-
-    files_resp = _socialcrawl_get(config, f"/v1/youtube/video/files?url={encoded}")
-    audio_resp = _socialcrawl_get(config, f"/v1/youtube/video/audio?url={encoded}")
-    video_items = (files_resp.get("data") or {}).get("items") or []
-    audio_items = (audio_resp.get("data") or {}).get("items") or []
-
-    v_url, a_url, muxed_url = select_socialcrawl_youtube_streams(video_items, audio_items)
-    final_path = target_dir / f"youtube_{_sanitize_stem(vid)}.mp4"
-
-    downloaded = False
-    if v_url and a_url:
-        tmp_v = target_dir / f"youtube_{_sanitize_stem(vid)}.video.tmp"
-        tmp_a = target_dir / f"youtube_{_sanitize_stem(vid)}.audio.tmp"
-        try:
-            _stream_to_file(v_url, tmp_v)
-            _stream_to_file(a_url, tmp_a)
-            subprocess.run(
-                [
-                    "ffmpeg",
-                    "-y",
-                    "-i",
-                    str(tmp_v),
-                    "-i",
-                    str(tmp_a),
-                    "-c:v",
-                    "copy",
-                    "-c:a",
-                    "aac",
-                    "-movflags",
-                    "+faststart",
-                    str(final_path),
-                ],
-                capture_output=True,
-                check=True,
-            )
-            downloaded = final_path.exists() and final_path.stat().st_size > 0
-        finally:
-            tmp_v.unlink(missing_ok=True)
-            tmp_a.unlink(missing_ok=True)
-
-    if not downloaded and muxed_url:
-        _stream_to_file(muxed_url, final_path)
-        downloaded = final_path.exists() and final_path.stat().st_size > 0
-
-    if not downloaded:
-        raise RuntimeError(f"SocialCrawl returned no downloadable streams for {canonical_url}")
-
-    # Fetch rich YouTube metadata (title/description/tags) when available.
-    title = candidate.title if candidate else ""
-    description = candidate.description if candidate else ""
-    uploader = candidate.uploader if candidate else ""
-    duration = candidate.duration if candidate else None
-    tags: list[str] = []
-    try:
-        meta_resp = _socialcrawl_get(config, f"/v1/youtube/video?url={encoded}")
-        post = (meta_resp.get("data") or {}).get("post") or {}
-        content = post.get("content") or {}
-        author = post.get("author") or {}
-        ext = post.get("ext") or {}
-        text = str(content.get("text") or "").strip()
-        if text:
-            title = title or text.splitlines()[0].strip()[:100]
-            description = description or text
-        uploader = uploader or str(author.get("display_name") or author.get("username") or "").strip()
-        if duration is None and isinstance(content.get("duration_seconds"), (int, float)):
-            duration = float(content["duration_seconds"])
-        raw_tags = (ext.get("tags") or []) + (ext.get("hashtags") or [])
-        tags = [str(t).strip() for t in raw_tags if isinstance(t, str) and t.strip()][:15]
-    except Exception:
-        pass
-
-    ch_name = channel.name if channel else (uploader or "YouTube")
-    ch_url = channel.url if channel else canonical_url
-    niche = channel.niche if channel else ""
-
-    return DownloadedVideo(
-        platform="youtube",
-        video_id=vid,
-        source_url=canonical_url,
-        channel_name=ch_name,
-        channel_url=ch_url,
-        niche=niche,
-        original_title=title,
-        original_description=description,
-        uploader=uploader or ch_name,
-        duration=duration,
-        tags=tags,
-        file_path=final_path,
-    )
-
-
 def download_video_url(
     config: Config,
     url: str,
     *,
     platform: str | None = None,
     channel: ChannelSource | None = None,
-    candidate: CandidateVideo | None = None,
     output_dir: Path | None = None,
 ) -> DownloadedVideo:
     """Download a single YouTube or Instagram video as MP4 and return metadata + path."""
@@ -672,29 +481,17 @@ def download_video_url(
         }
     )
 
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=True)
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError(f"yt-dlp returned no metadata for {url}")
+        if info.get("entries"):
+            info = next((e for e in info["entries"] if e), None)
             if not info:
-                raise RuntimeError(f"yt-dlp returned no metadata for {url}")
-            if info.get("entries"):
-                info = next((e for e in info["entries"] if e), None)
-                if not info:
-                    raise RuntimeError(f"No downloadable entry found in {url}")
-            prepared = Path(ydl.prepare_filename(info))
-            mp4_path = prepared.with_suffix(".mp4")
-            final_path = mp4_path if mp4_path.exists() else prepared
-    except Exception as exc:
-        if resolved_platform == "youtube" and config.socialcrawl_api_key:
-            print(f"yt-dlp download failed ({exc}); retrying via SocialCrawl...")
-            return _download_youtube_socialcrawl(
-                config,
-                url,
-                channel=channel,
-                candidate=candidate,
-                output_dir=target_dir,
-            )
-        raise
+                raise RuntimeError(f"No downloadable entry found in {url}")
+        prepared = Path(ydl.prepare_filename(info))
+        mp4_path = prepared.with_suffix(".mp4")
+        final_path = mp4_path if mp4_path.exists() else prepared
 
     if not final_path.exists() or final_path.stat().st_size == 0:
         raise FileNotFoundError(f"Downloaded video file missing or empty: {final_path}")
@@ -780,7 +577,6 @@ def download_candidate(
         candidate.url,
         platform=candidate.platform,
         channel=candidate.channel,
-        candidate=candidate,
         output_dir=target_dir,
     )
 
@@ -811,7 +607,10 @@ def pick_and_download(
         order = order[:1]
 
     errors: list[str] = []
+    youtube_bot_blocked = False
     for channel in order:
+        if channel.platform == "youtube" and youtube_bot_blocked:
+            continue
         print(f"Checking channel: {channel.name} ({channel.platform}) -> {channel.url}")
         try:
             candidates = fetch_channel_candidates(
@@ -827,12 +626,17 @@ def pick_and_download(
             continue
 
         rand.shuffle(unposted)
-        for pick in unposted:
+        for pick in unposted[:2]:
             print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
             try:
                 return download_candidate(config, pick)
             except Exception as exc:
-                errors.append(f"{channel.name} ({pick.video_id}): {exc}")
+                msg = str(exc)
+                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
+                if channel.platform == "youtube" and "confirm you" in msg.lower() and "bot" in msg.lower():
+                    youtube_bot_blocked = True
+                    print("YouTube bot check triggered on this IP; skipping remaining YouTube channels.")
+                    break
                 continue
 
     detail = "; ".join(errors) if errors else "unknown error"
