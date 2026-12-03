@@ -60,6 +60,7 @@ jobs:
           DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           YOUTUBE_PRIVACY: ${{ secrets.YOUTUBE_PRIVACY }}
+          SOCIALCRAWL_API_KEY: ${{ secrets.SOCIALCRAWL_API_KEY }}
           IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
         run: |
@@ -100,6 +101,10 @@ jobs:
           folder_id = os.environ.get("DRIVE_FOLDER_ID", "").strip()
           if folder_id:
               lines.append(f"DRIVE_FOLDER_ID={folder_id}")
+
+          socialcrawl_key = os.environ.get("SOCIALCRAWL_API_KEY", "").strip()
+          if socialcrawl_key:
+              lines.append(f"SOCIALCRAWL_API_KEY={socialcrawl_key}")
 
           cookies_dir = Path("cookies")
           cookies_dir.mkdir(parents=True, exist_ok=True)

@@ -9,7 +9,14 @@ import unittest
 from curator.config import Config
 from curator.history import posted_keys, record_post
 from curator.metadata import generate_metadata
-from curator.sources import DownloadedVideo, infer_platform, load_channels, normalize_channel_url
+from curator.sources import (
+    ChannelSource,
+    DownloadedVideo,
+    infer_platform,
+    load_channels,
+    normalize_channel_url,
+    parse_socialcrawl_instagram_items,
+)
 from curator.thumbnail import render_thumbnail
 
 
@@ -116,6 +123,46 @@ class CuratorTests(unittest.TestCase):
                 out = render_thumbnail(vid, "AI BUILT THIS", f"youtube · {label}", thumb)
                 self.assertTrue(out.exists())
                 self.assertGreater(out.stat().st_size, 5000)
+
+    def test_parse_socialcrawl_instagram_items(self) -> None:
+        ch = ChannelSource(
+            name="toonmagicai_13",
+            platform="instagram",
+            url="https://www.instagram.com/toonmagicai_13",
+            niche="stories",
+        )
+        payload = {
+            "success": True,
+            "data": {
+                "items": [
+                    {
+                        "post": {
+                            "id": "4044028927108295653",
+                            "url": "https://www.instagram.com/reel/DgfRuINsavl/",
+                            "content": {
+                                "text": "Cozy Wooden Music Box\n#ghiblistyle #stories",
+                                "media_urls": "https://cdn.example.com/video.mp4",
+                            },
+                        }
+                    },
+                    {
+                        "post": {
+                            "id": "999",
+                            "url": "https://www.instagram.com/p/ImageOnly123/",
+                            "content": {
+                                "text": "Static image post",
+                                "media_urls": "https://cdn.example.com/photo.jpg",
+                            },
+                        }
+                    },
+                ]
+            },
+        }
+        items = parse_socialcrawl_instagram_items(payload, ch)
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0].video_id, "DgfRuINsavl")
+        self.assertEqual(items[0].direct_media_url, "https://cdn.example.com/video.mp4")
+        self.assertEqual(items[0].title, "Cozy Wooden Music Box")
 
 
 if __name__ == "__main__":

@@ -26,27 +26,30 @@ gh secret set GOOGLE_CLIENT_SECRET_JSON < "${SECRETS_DIR}/client_secret.json"
 gh secret set YOUTUBE_TOKEN_JSON < "${SECRETS_DIR}/youtube_token.json"
 gh secret set DRIVE_TOKEN_JSON < "${SECRETS_DIR}/drive_token.json"
 
-python3 - "${SHARED_ENV}" << 'PY'
+python3 - "${SHARED_ENV}" "${PROJECT_DIR}/.env" << 'PY'
 import subprocess
 import sys
 from pathlib import Path
 
-env_path = Path(sys.argv[1])
-vals = {}
-for raw in env_path.read_text(encoding="utf-8").splitlines():
-    line = raw.strip()
-    if not line or line.startswith("#") or "=" not in line:
+for path in sys.argv[1:]:
+    env_file = Path(path)
+    if not env_file.exists():
         continue
-    if line.startswith("export "):
-        line = line[len("export "):].strip()
-    k, v = line.split("=", 1)
-    vals[k.strip()] = v.strip().strip('"').strip("'")
+    vals = {}
+    for raw in env_file.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):].strip()
+        k, v = line.split("=", 1)
+        vals[k.strip()] = v.strip().strip('"').strip("'")
 
-for key in ("AWS_BEARER_TOKEN_BEDROCK", "DRIVE_FOLDER_ID", "YOUTUBE_PRIVACY"):
-    val = vals.get(key, "").strip()
-    if val:
-        subprocess.run(["gh", "secret", "set", key], input=val, text=True, check=True)
-        print(f"Synced GitHub secret: {key}")
+    for key in ("AWS_BEARER_TOKEN_BEDROCK", "DRIVE_FOLDER_ID", "YOUTUBE_PRIVACY", "SOCIALCRAWL_API_KEY"):
+        val = vals.get(key, "").strip()
+        if val:
+            subprocess.run(["gh", "secret", "set", key], input=val, text=True, check=True)
+            print(f"Synced GitHub secret: {key}")
 PY
 
 echo "Synced Google and Bedrock secrets from ${SHARED_DIR} to GitHub repository secrets."

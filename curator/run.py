@@ -27,6 +27,7 @@ def _run_check(config: Config) -> int:
     print(f"- ffmpeg: {shutil.which('ffmpeg') or 'MISSING'}")
     print(f"- ffprobe: {shutil.which('ffprobe') or 'MISSING'}")
     print(f"- Bedrock token: {'configured' if config.bedrock_token else 'MISSING (will use fallback text)'}")
+    print(f"- SocialCrawl API key: {'configured' if config.socialcrawl_api_key else 'not set (Instagram uses yt-dlp/cookies fallback)'}")
     print(f"- Google client secret: {config.client_secret} ({'exists' if config.client_secret.exists() else 'MISSING'})")
     print(f"- YouTube token: {config.youtube_token} ({'exists' if config.youtube_token.exists() else 'MISSING'})")
     print(f"- Drive token: {config.drive_token} ({'exists' if config.drive_token.exists() else 'MISSING'})")

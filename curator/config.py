@@ -108,6 +108,7 @@ class Config:
         self.youtube_privacy = os.environ.get("YOUTUBE_PRIVACY", "private").strip().lower()
         self.youtube_category_id = os.environ.get("YOUTUBE_CATEGORY_ID", "22").strip() or "22"
 
+        self.socialcrawl_api_key = os.environ.get("SOCIALCRAWL_API_KEY", "").strip()
         ig_cookies = os.environ.get("IG_COOKIES_FILE", "").strip()
         yt_cookies = os.environ.get("YT_COOKIES_FILE", "").strip()
         self.ig_cookies_file = _resolve_path(ig_cookies) if ig_cookies else None

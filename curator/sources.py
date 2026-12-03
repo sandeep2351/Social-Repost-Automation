@@ -34,6 +34,7 @@ class CandidateVideo:
     uploader: str
     duration: float | None
     channel: ChannelSource
+    direct_media_url: str = ""
 
 
 @dataclass
@@ -270,9 +271,118 @@ def _fetch_instagram_web_fallback(
     return candidates
 
 
+def _extract_shortcode(post_url: str, fallback_id: str) -> str:
+    match = re.search(r"/(?:reel|p|tv)/([A-Za-z0-9_-]+)", post_url or "")
+    if match:
+        return match.group(1)
+    return fallback_id
+
+
+def parse_socialcrawl_instagram_items(
+    payload: dict,
+    channel: ChannelSource,
+    pool_size: int = 15,
+    max_duration: int = 0,
+) -> list[CandidateVideo]:
+    """Parse SocialCrawl /v1/instagram/profile/reels or /profile/posts response into candidates."""
+    data = payload.get("data") or {}
+    items = data.get("items") or []
+    username = _instagram_username(channel.url) or channel.name
+    candidates: list[CandidateVideo] = []
+    seen_ids: set[str] = set()
+
+    for entry in items:
+        if not isinstance(entry, dict):
+            continue
+        post = entry.get("post") if isinstance(entry.get("post"), dict) else entry
+        post_url = str(post.get("url") or "").strip()
+        raw_id = str(post.get("id") or "").strip()
+        vid = _extract_shortcode(post_url, raw_id)
+        if not vid or vid in seen_ids:
+            continue
+
+        content = post.get("content") if isinstance(post.get("content"), dict) else {}
+        media_urls = content.get("media_urls")
+        direct_url = ""
+        if isinstance(media_urls, str) and ".mp4" in media_urls:
+            direct_url = media_urls.strip()
+        elif isinstance(media_urls, list):
+            for u in media_urls:
+                if isinstance(u, str) and ".mp4" in u:
+                    direct_url = u.strip()
+                    break
+
+        if not direct_url and "/reel/" not in post_url:
+            continue
+
+        duration = post.get("duration") or post.get("video_duration")
+        if max_duration > 0 and isinstance(duration, (int, float)) and duration > max_duration:
+            continue
+
+        caption = str(content.get("text") or "").strip()
+        first_line = caption.splitlines()[0].strip() if caption else ""
+        title = first_line[:90] if first_line else f"{channel.name} Reel"
+        seen_ids.add(vid)
+        candidates.append(
+            CandidateVideo(
+                platform="instagram",
+                video_id=vid,
+                url=post_url or f"https://www.instagram.com/reel/{vid}/",
+                title=title,
+                description=caption,
+                uploader=username,
+                duration=float(duration) if isinstance(duration, (int, float)) else None,
+                channel=channel,
+                direct_media_url=direct_url,
+            )
+        )
+        if len(candidates) >= pool_size:
+            break
+    return candidates
+
+
+def _fetch_instagram_socialcrawl(
+    config: Config, channel: ChannelSource, pool_size: int, max_duration: int
+) -> list[CandidateVideo]:
+    """Fetch public Instagram Reels using SocialCrawl API (no cookies required)."""
+    username = _instagram_username(channel.url)
+    if not username or not config.socialcrawl_api_key:
+        return []
+
+    for endpoint in (
+        f"https://www.socialcrawl.dev/v1/instagram/profile/reels?handle={username}",
+        f"https://www.socialcrawl.dev/v1/instagram/profile/posts?handle={username}",
+    ):
+        req = urllib.request.Request(
+            endpoint,
+            headers={
+                "x-api-key": config.socialcrawl_api_key,
+                "Accept": "application/json",
+                "User-Agent": "social-repost-automation/1.0",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+        except (urllib.error.URLError, urllib.error.HTTPError, json.JSONDecodeError) as exc:
+            print(f"SocialCrawl lookup failed for {username} ({endpoint}): {exc}")
+            continue
+        candidates = parse_socialcrawl_instagram_items(
+            payload, channel, pool_size=pool_size, max_duration=max_duration
+        )
+        if candidates:
+            return candidates
+    return []
+
+
 def _fetch_instagram_candidates(
     config: Config, channel: ChannelSource, pool_size: int, max_duration: int
 ) -> list[CandidateVideo]:
+    if config.socialcrawl_api_key:
+        candidates = _fetch_instagram_socialcrawl(config, channel, pool_size, max_duration)
+        if candidates:
+            return candidates
+
     opts = _ydl_base_opts(config, "instagram")
     opts.update({"extract_flat": True, "playlistend": pool_size})
     candidates: list[CandidateVideo] = []
@@ -411,6 +521,66 @@ def download_video_url(
     )
 
 
+def _download_direct_mp4(candidate: CandidateVideo, output_dir: Path) -> DownloadedVideo:
+    """Download a direct MP4 CDN URL returned by SocialCrawl."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    dest = output_dir / f"{candidate.platform}_{_sanitize_stem(candidate.video_id)}.mp4"
+    req = urllib.request.Request(
+        candidate.direct_media_url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+            ),
+            "Referer": "https://www.instagram.com/",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=60) as resp, dest.open("wb") as handle:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            handle.write(chunk)
+    if not dest.exists() or dest.stat().st_size == 0:
+        raise FileNotFoundError(f"Direct MP4 download produced empty file: {dest}")
+
+    hashtags = re.findall(r"#([A-Za-z0-9_]+)", candidate.description or "")
+    tags = list(dict.fromkeys(hashtags))[:15]
+    return DownloadedVideo(
+        platform=candidate.platform,
+        video_id=candidate.video_id,
+        source_url=candidate.url,
+        channel_name=candidate.channel.name,
+        channel_url=candidate.channel.url,
+        niche=candidate.channel.niche,
+        original_title=candidate.title,
+        original_description=candidate.description,
+        uploader=candidate.uploader,
+        duration=candidate.duration,
+        tags=tags,
+        file_path=dest,
+    )
+
+
+def download_candidate(
+    config: Config, candidate: CandidateVideo, *, output_dir: Path | None = None
+) -> DownloadedVideo:
+    """Download a selected CandidateVideo, preferring direct CDN MP4 if available."""
+    target_dir = output_dir or config.output_dir
+    if candidate.direct_media_url:
+        try:
+            return _download_direct_mp4(candidate, target_dir)
+        except Exception as exc:
+            print(f"Direct CDN download failed ({exc}); falling back to yt-dlp...")
+    return download_video_url(
+        config,
+        candidate.url,
+        platform=candidate.platform,
+        channel=candidate.channel,
+        output_dir=target_dir,
+    )
+
+
 def pick_and_download(
     config: Config,
     posted_keys: set[str],
@@ -456,12 +626,7 @@ def pick_and_download(
         for pick in unposted:
             print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
             try:
-                return download_video_url(
-                    config,
-                    pick.url,
-                    platform=pick.platform,
-                    channel=channel,
-                )
+                return download_candidate(config, pick)
             except Exception as exc:
                 errors.append(f"{channel.name} ({pick.video_id}): {exc}")
                 continue
