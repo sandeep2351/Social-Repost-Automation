@@ -100,7 +100,10 @@ def normalize_channel_url(platform: str, raw_url: str) -> str:
         parsed = urlparse(raw_url)
         # Keep query string only for playlist URLs (?list=...).
         query = parsed.query if "list=" in parsed.query else ""
-        cleaned = urlunparse((parsed.scheme, parsed.netloc, parsed.path.rstrip("/"), "", query, ""))
+        path = parsed.path.rstrip("/")
+        if platform == "youtube" and path.lower().endswith("/featured"):
+            path = path[: -len("/featured")]
+        cleaned = urlunparse((parsed.scheme, parsed.netloc, path, "", query, ""))
         return cleaned.rstrip("/")
     handle = raw_url.lstrip("@").strip("/")
     if platform == "youtube":

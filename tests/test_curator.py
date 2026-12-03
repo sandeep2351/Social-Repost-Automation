@@ -33,6 +33,10 @@ class CuratorTests(unittest.TestCase):
             "https://www.youtube.com/@mkbhd",
         )
         self.assertEqual(
+            normalize_channel_url("youtube", "https://www.youtube.com/@MrNaniPML/featured"),
+            "https://www.youtube.com/@MrNaniPML",
+        )
+        self.assertEqual(
             normalize_channel_url("instagram", "@nasa"),
             "https://www.instagram.com/nasa/",
         )
