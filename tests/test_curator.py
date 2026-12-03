@@ -238,6 +238,36 @@ class CuratorTests(unittest.TestCase):
         grouped_after_p1 = group_video_parts([c3, other, c2, c1], c2, {"youtube:id1"})
         self.assertEqual([c.video_id for c in grouped_after_p1], ["id2", "id3"])
 
+    def test_download_series_returns_separate_parts_when_combine_false(self) -> None:
+        from unittest.mock import patch
+        from curator.sources import _download_series
+
+        cfg = Config()
+        ch = ChannelSource(name="Alex Clips 3", platform="youtube", url="https://www.youtube.com/@Alex_clips_3/shorts")
+        c1 = CandidateVideo("youtube", "id1", "https://youtu.be/id1", "Story Part 1", "", "Alex", 30.0, ch)
+        c2 = CandidateVideo("youtube", "id2", "https://youtu.be/id2", "Story Part 2", "", "Alex", 35.0, ch)
+
+        def fake_dl(_cfg, cand):
+            return DownloadedVideo(
+                platform="youtube",
+                video_id=cand.video_id,
+                source_url=cand.url,
+                channel_name=ch.name,
+                channel_url=ch.url,
+                niche="stories",
+                original_title=cand.title,
+                original_description="",
+                uploader="Alex",
+                duration=cand.duration,
+                file_path=Path(f"/tmp/{cand.video_id}.mp4"),
+            )
+
+        with patch("curator.sources.download_candidate", side_effect=fake_dl):
+            videos, _ = _download_series(cfg, [c1, c2], combine_parts=False)
+        self.assertEqual([v.video_id for v in videos], ["id1", "id2"])
+        self.assertEqual(videos[0].part_keys, ["youtube:id1"])
+        self.assertEqual(videos[1].part_keys, ["youtube:id2"])
+
     def test_merge_video_files_combines_parts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)

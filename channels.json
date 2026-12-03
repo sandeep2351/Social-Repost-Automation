@@ -3,7 +3,7 @@
     "recent_pool_size": 30,
     "max_duration_seconds": 0,
     "retry_other_channels_on_failure": true,
-    "combine_parts": true,
+    "combine_parts": false,
     "platform_weights": {
       "youtube": 14,
       "instagram": 6

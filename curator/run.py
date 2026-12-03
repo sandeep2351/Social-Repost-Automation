@@ -37,10 +37,10 @@ def _run_check(config: Config) -> int:
     try:
         selection, channels = load_channels(config)
         weights = selection.get("platform_weights") or {"youtube": 14, "instagram": 6}
-        combine_parts = bool(selection.get("combine_parts", True))
+        combine_parts = bool(selection.get("combine_parts", False))
         counts = recent_platform_counts(config.history_path)
         print(f"- Platform priority weights (per 20): {weights} (current cycle: {counts})")
-        print(f"- Combine multi-part videos: {combine_parts}")
+        print(f"- Multi-part mode: {'merge into single video' if combine_parts else 'upload all parts separately in same run'}")
         print(f"- Enabled channels: {len(channels)}")
         for ch in channels:
             print(f"    * [{ch.platform}] {ch.name} -> {ch.url}")

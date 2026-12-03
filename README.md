@@ -3,7 +3,7 @@
 Daily automation that:
 1. Reads your list of public YouTube channels and public Instagram accounts from `channels.json`.
 2. Picks a platform using your 20-video priority ratio (**14 YouTube / 6 Instagram** in `platform_weights`) and randomly picks an enabled channel and an unposted video.
-3. Checks whether the picked video belongs to a multi-part series (`Part 1`, `Part 2`, etc.); if so, downloads all unposted parts in order and combines them into one full video via `ffmpeg` (`combine_parts: true`).
+3. Checks whether the picked video belongs to a multi-part series (`Part 1`, `Part 2`, etc.); if so, downloads all unposted parts in order and uploads every part back-to-back as separate videos in the same run (`combine_parts: false`).
 4. Downloads the video via `yt-dlp` + `ffmpeg` (or SocialCrawl for Instagram).
 5. Uses Amazon Bedrock to generate a YouTube title, description (with source channel credit), tags, and a punchy thumbnail headline.
 6. Extracts a crisp frame from the video and renders a `1280x720` thumbnail (supports both landscape 16:9 and vertical 9:16 Reels/Shorts).

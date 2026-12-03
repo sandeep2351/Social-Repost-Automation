@@ -935,10 +935,10 @@ def _download_series(
     config: Config,
     parts: list[CandidateVideo],
     *,
-    combine_parts: bool,
-    socialcrawl_yt_attempted: bool,
+    combine_parts: bool = False,
+    socialcrawl_yt_attempted: bool = False,
 ) -> tuple[list[DownloadedVideo], bool]:
-    """Download one video or all parts of a multi-part story, merging into a full video if enabled."""
+    """Download one video or all parts of a multi-part story in order."""
     downloaded: list[DownloadedVideo] = []
     for part in parts:
         try:
@@ -1034,7 +1034,7 @@ def pick_and_download(
     pool_size = max(1, int(selection.get("recent_pool_size", 30)))
     max_duration = max(0, int(selection.get("max_duration_seconds", 0)))
     retry_others = bool(selection.get("retry_other_channels_on_failure", True))
-    combine_parts = bool(selection.get("combine_parts", True))
+    combine_parts = bool(selection.get("combine_parts", False))
     platform_weights = selection.get("platform_weights") or {"youtube": 14, "instagram": 6}
 
     rand = rng or random.Random()
