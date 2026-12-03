@@ -83,7 +83,7 @@ jobs:
           (secrets_dir / "youtube_token.json").write_text(os.environ["YOUTUBE_TOKEN_JSON"], encoding="utf-8")
           (secrets_dir / "drive_token.json").write_text(os.environ["DRIVE_TOKEN_JSON"], encoding="utf-8")
 
-          privacy = os.environ.get("YOUTUBE_PRIVACY", "").strip() or "private"
+          privacy = os.environ.get("YOUTUBE_PRIVACY", "").strip() or "public"
           lines = [
               f"AWS_BEARER_TOKEN_BEDROCK={os.environ.get('AWS_BEARER_TOKEN_BEDROCK', '').strip()}",
               "BEDROCK_REGION=ap-southeast-2",

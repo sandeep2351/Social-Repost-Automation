@@ -56,7 +56,7 @@ Verify configuration and test without uploading:
 .venv/bin/python -m curator.run --dry-run
 ```
 
-Run a real upload manually (defaults to `YOUTUBE_PRIVACY=private` until you change it):
+Run a real upload manually (defaults to `YOUTUBE_PRIVACY=public`):
 
 ```bash
 .venv/bin/python -m curator.run
@@ -75,7 +75,7 @@ Add these repository **Secrets** in GitHub (**Settings → Secrets and variables
 | `DRIVE_TOKEN_JSON` | Yes | Full contents of `drive_token.json` |
 | `AWS_BEARER_TOKEN_BEDROCK` | Recommended | Enables AI titles, descriptions, tags, and thumbnail headlines |
 | `DRIVE_FOLDER_ID` | Optional | Target Google Drive folder ID (auto-creates `Curated Reposts` if omitted) |
-| `YOUTUBE_PRIVACY` | Optional | `private` (default), `unlisted`, or `public` |
+| `YOUTUBE_PRIVACY` | Optional | `public` (default), `private`, or `unlisted` |
 | `SOCIALCRAWL_API_KEY` | Recommended | SocialCrawl `sc_...` key to fetch public Instagram Reels without cookies |
 | `IG_COOKIES_TXT` | Optional | Netscape `cookies.txt` for Instagram (only needed if not using `SOCIALCRAWL_API_KEY`) |
 | `YT_COOKIES_TXT` | Optional | Netscape `cookies.txt` for YouTube if GitHub runner IPs hit bot checks |

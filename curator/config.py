@@ -105,7 +105,7 @@ class Config:
         )
         self.post_to_drive = _flag("POST_TO_DRIVE", "yes")
         self.post_to_youtube = _flag("POST_TO_YOUTUBE", "yes")
-        self.youtube_privacy = os.environ.get("YOUTUBE_PRIVACY", "private").strip().lower()
+        self.youtube_privacy = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
         self.youtube_category_id = os.environ.get("YOUTUBE_CATEGORY_ID", "22").strip() or "22"
 
         self.socialcrawl_api_key = os.environ.get("SOCIALCRAWL_API_KEY", "").strip()
