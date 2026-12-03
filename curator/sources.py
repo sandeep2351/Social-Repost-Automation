@@ -6,7 +6,9 @@ import json
 from pathlib import Path
 import random
 import re
+import subprocess
 import urllib.error
+import urllib.parse
 import urllib.request
 from urllib.parse import urlparse, urlunparse
 
@@ -453,6 +455,167 @@ def _sanitize_stem(value: str) -> str:
     return cleaned or "video"
 
 
+def _socialcrawl_get(config: Config, path: str) -> dict:
+    req = urllib.request.Request(
+        f"https://www.socialcrawl.dev{path}",
+        headers={
+            "x-api-key": config.socialcrawl_api_key,
+            "Accept": "application/json",
+            "User-Agent": "social-repost-automation/1.0",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=30) as resp:
+        return json.loads(resp.read().decode("utf-8"))
+
+
+def _stream_to_file(url: str, dest: Path) -> Path:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=90) as resp, dest.open("wb") as handle:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            handle.write(chunk)
+    if not dest.exists() or dest.stat().st_size == 0:
+        raise FileNotFoundError(f"Downloaded stream file is missing or empty: {dest}")
+    return dest
+
+
+def _select_youtube_streams(video_items: list[dict]) -> tuple[str, str]:
+    """Return (best_h264_video_url, muxed_mp4_url) from SocialCrawl youtube/video/files."""
+    muxed_url = ""
+    best_video_url = ""
+    best_score = -1
+
+    for item in video_items:
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        mime = str(item.get("mimeType") or "").lower()
+        height = int(item.get("height") or 0)
+        bitrate = int(item.get("bitrate") or 0)
+        is_mp4 = "video/mp4" in mime
+        has_audio = "mp4a" in mime or item.get("audioQuality") is not None
+        if is_mp4 and has_audio and not muxed_url:
+            muxed_url = str(item["url"])
+        if is_mp4 and not has_audio:
+            codec_bonus = 2000 if "avc1" in mime else 0
+            score = codec_bonus + min(height, 1920) * 10 + min(bitrate // 100000, 9)
+            if score > best_score:
+                best_score = score
+                best_video_url = str(item["url"])
+
+    return best_video_url, muxed_url
+
+
+def _select_audio_stream(audio_items: list[dict]) -> str:
+    best_url = ""
+    best_score = -1
+    for item in audio_items:
+        if not isinstance(item, dict) or not item.get("url"):
+            continue
+        mime = str(item.get("mimeType") or "").lower()
+        bitrate = int(item.get("bitrate") or 0)
+        score = (1000000 if "audio/mp4" in mime else 0) + bitrate
+        if score > best_score:
+            best_score = score
+            best_url = str(item["url"])
+    return best_url
+
+
+def _extract_youtube_id(url: str) -> str:
+    match = re.search(r"(?:v=|/shorts/|youtu\.be/|/embed/)([A-Za-z0-9_-]{11})", url or "")
+    return match.group(1) if match else _sanitize_stem(url)
+
+
+def _download_youtube_socialcrawl(
+    config: Config,
+    url: str,
+    *,
+    channel: ChannelSource | None = None,
+    candidate: CandidateVideo | None = None,
+    output_dir: Path | None = None,
+) -> DownloadedVideo:
+    """Single-shot SocialCrawl YouTube fallback: tries 1080p+audio (10 cr) or muxed itag=18 (5 cr)."""
+    target_dir = output_dir or config.output_dir
+    target_dir.mkdir(parents=True, exist_ok=True)
+    vid = candidate.video_id if candidate else _extract_youtube_id(url)
+    canonical_url = f"https://www.youtube.com/watch?v={vid}"
+    encoded = urllib.parse.quote(canonical_url, safe="")
+
+    files_resp = _socialcrawl_get(config, f"/v1/youtube/video/files?url={encoded}")
+    video_items = (files_resp.get("data") or {}).get("items") or []
+    v_url, muxed_url = _select_youtube_streams(video_items)
+    final_path = target_dir / f"youtube_{_sanitize_stem(vid)}.mp4"
+
+    downloaded = False
+    if v_url:
+        tmp_v = target_dir / f"youtube_{_sanitize_stem(vid)}.video.tmp"
+        tmp_a = target_dir / f"youtube_{_sanitize_stem(vid)}.audio.tmp"
+        try:
+            _stream_to_file(v_url, tmp_v)
+            # Only spend 5 credits on /video/audio if video stream actually downloaded.
+            audio_resp = _socialcrawl_get(config, f"/v1/youtube/video/audio?url={encoded}")
+            a_url = _select_audio_stream((audio_resp.get("data") or {}).get("items") or [])
+            if a_url:
+                _stream_to_file(a_url, tmp_a)
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-i",
+                        str(tmp_v),
+                        "-i",
+                        str(tmp_a),
+                        "-c:v",
+                        "copy",
+                        "-c:a",
+                        "aac",
+                        "-movflags",
+                        "+faststart",
+                        str(final_path),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                downloaded = final_path.exists() and final_path.stat().st_size > 0
+        except Exception as exc:
+            print(f"SocialCrawl 1080p stream failed ({exc}); trying muxed MP4 fallback...")
+        finally:
+            tmp_v.unlink(missing_ok=True)
+            tmp_a.unlink(missing_ok=True)
+
+    if not downloaded and muxed_url:
+        _stream_to_file(muxed_url, final_path)
+        downloaded = final_path.exists() and final_path.stat().st_size > 0
+
+    if not downloaded:
+        raise RuntimeError(f"SocialCrawl could not download YouTube streams for {canonical_url}")
+
+    ch_name = channel.name if channel else (candidate.uploader if candidate else "YouTube")
+    ch_url = channel.url if channel else canonical_url
+    niche = channel.niche if channel else ""
+    title = candidate.title if candidate else ""
+    description = candidate.description if candidate else ""
+    hashtags = re.findall(r"#([A-Za-z0-9_]+)", f"{title} {description}")
+    tags = list(dict.fromkeys(hashtags))[:15]
+
+    return DownloadedVideo(
+        platform="youtube",
+        video_id=vid,
+        source_url=canonical_url,
+        channel_name=ch_name,
+        channel_url=ch_url,
+        niche=niche,
+        original_title=title,
+        original_description=description,
+        uploader=(candidate.uploader if candidate else ch_name),
+        duration=(candidate.duration if candidate else None),
+        tags=tags,
+        file_path=final_path,
+    )
+
+
 def download_video_url(
     config: Config,
     url: str,
@@ -608,6 +771,7 @@ def pick_and_download(
 
     errors: list[str] = []
     youtube_bot_blocked = False
+    socialcrawl_yt_attempted = False
     for channel in order:
         if channel.platform == "youtube" and youtube_bot_blocked:
             continue
@@ -632,11 +796,28 @@ def pick_and_download(
                 return download_candidate(config, pick)
             except Exception as exc:
                 msg = str(exc)
-                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
-                if channel.platform == "youtube" and "confirm you" in msg.lower() and "bot" in msg.lower():
+                if (
+                    channel.platform == "youtube"
+                    and "confirm you" in msg.lower()
+                    and "bot" in msg.lower()
+                ):
+                    if config.socialcrawl_api_key and not socialcrawl_yt_attempted:
+                        socialcrawl_yt_attempted = True
+                        print("YouTube bot check triggered; trying SocialCrawl once...")
+                        try:
+                            return _download_youtube_socialcrawl(
+                                config,
+                                pick.url,
+                                channel=channel,
+                                candidate=pick,
+                            )
+                        except Exception as sc_exc:
+                            msg = f"{msg}; SocialCrawl fallback: {sc_exc}"
+                    errors.append(f"{channel.name} ({pick.video_id}): {msg}")
                     youtube_bot_blocked = True
-                    print("YouTube bot check triggered on this IP; skipping remaining YouTube channels.")
+                    print("YouTube blocked on this IP; skipping remaining YouTube channels.")
                     break
+                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
                 continue
 
     detail = "; ".join(errors) if errors else "unknown error"
