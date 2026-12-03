@@ -2,11 +2,12 @@
 
 Daily automation that:
 1. Reads your list of public YouTube channels and public Instagram accounts from `channels.json`.
-2. Randomly picks an enabled channel and selects a random recent unposted video (any length).
-3. Downloads the video via `yt-dlp` + `ffmpeg`.
-4. Uses Amazon Bedrock to generate a YouTube title, description (with source channel credit), tags, and a punchy thumbnail headline.
-5. Extracts a crisp frame from the video and renders a `1280x720` thumbnail (supports both landscape 16:9 and vertical 9:16 Reels/Shorts).
-6. Uploads both the video and thumbnail to Google Drive, uploads the video + thumbnail to your YouTube channel, and records the video ID in `state/posted_history.json` so it is never duplicated.
+2. Picks a platform using your 20-video priority ratio (**14 YouTube / 6 Instagram** in `platform_weights`) and randomly picks an enabled channel and an unposted video.
+3. Checks whether the picked video belongs to a multi-part series (`Part 1`, `Part 2`, etc.); if so, downloads all unposted parts in order and combines them into one full video via `ffmpeg` (`combine_parts: true`).
+4. Downloads the video via `yt-dlp` + `ffmpeg` (or SocialCrawl for Instagram).
+5. Uses Amazon Bedrock to generate a YouTube title, description (with source channel credit), tags, and a punchy thumbnail headline.
+6. Extracts a crisp frame from the video and renders a `1280x720` thumbnail (supports both landscape 16:9 and vertical 9:16 Reels/Shorts).
+7. Uploads both the video and thumbnail to Google Drive, uploads the video + thumbnail to your YouTube channel, and records all video/part IDs in `state/posted_history.json` so nothing is duplicated.
 
 ## 1. Configure Channels
 

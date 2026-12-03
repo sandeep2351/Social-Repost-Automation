@@ -19,11 +19,34 @@ def load_history(path: Path) -> dict:
 
 def posted_keys(path: Path) -> set[str]:
     data = load_history(path)
-    return {
-        str(item.get("key")).strip()
-        for item in data["posted"]
-        if isinstance(item, dict) and item.get("key")
-    }
+    keys: set[str] = set()
+    for item in data["posted"]:
+        if not isinstance(item, dict):
+            continue
+        if item.get("key"):
+            keys.add(str(item["key"]).strip())
+        for part_key in item.get("part_keys") or []:
+            if part_key:
+                keys.add(str(part_key).strip())
+    return keys
+
+
+def recent_platform_counts(path: Path, cycle_size: int = 20) -> dict[str, int]:
+    """Count youtube/instagram uploads in the current cycle_size window."""
+    data = load_history(path)
+    posted = [item for item in data["posted"] if isinstance(item, dict)]
+    if not posted or cycle_size <= 0:
+        return {"youtube": 0, "instagram": 0}
+    remainder = len(posted) % cycle_size
+    if remainder == 0:
+        return {"youtube": 0, "instagram": 0}
+    window = posted[-remainder:]
+    counts = {"youtube": 0, "instagram": 0}
+    for item in window:
+        plat = str(item.get("platform") or "").strip().lower()
+        if plat in counts:
+            counts[plat] += 1
+    return counts
 
 
 def record_post(
@@ -37,20 +60,22 @@ def record_post(
     drive_video_id: str | None,
     drive_thumb_id: str | None,
     youtube_video_id: str | None,
+    part_keys: list[str] | None = None,
 ) -> None:
     data = load_history(path)
-    data["posted"].append(
-        {
-            "key": key,
-            "platform": platform,
-            "channel_name": channel_name,
-            "source_url": source_url,
-            "title": title,
-            "drive_video_id": drive_video_id,
-            "drive_thumb_id": drive_thumb_id,
-            "youtube_video_id": youtube_video_id,
-            "posted_at": datetime.now(timezone.utc).isoformat(),
-        }
-    )
+    entry: dict = {
+        "key": key,
+        "platform": platform,
+        "channel_name": channel_name,
+        "source_url": source_url,
+        "title": title,
+        "drive_video_id": drive_video_id,
+        "drive_thumb_id": drive_thumb_id,
+        "youtube_video_id": youtube_video_id,
+        "posted_at": datetime.now(timezone.utc).isoformat(),
+    }
+    if part_keys and len(part_keys) > 1:
+        entry["part_keys"] = part_keys
+    data["posted"].append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

@@ -9,7 +9,7 @@ import sys
 
 from .config import Config
 from .google_auth import connect_all
-from .history import posted_keys, record_post
+from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
 from .publish import ensure_folder, upload_drive, upload_youtube
 from .sources import download_video_url, load_channels, pick_and_download
@@ -35,7 +35,12 @@ def _run_check(config: Config) -> int:
     print(f"- Post to YouTube: {config.post_to_youtube} (privacy={config.youtube_privacy})")
 
     try:
-        _, channels = load_channels(config)
+        selection, channels = load_channels(config)
+        weights = selection.get("platform_weights") or {"youtube": 14, "instagram": 6}
+        combine_parts = bool(selection.get("combine_parts", True))
+        counts = recent_platform_counts(config.history_path)
+        print(f"- Platform priority weights (per 20): {weights} (current cycle: {counts})")
+        print(f"- Combine multi-part videos: {combine_parts}")
         print(f"- Enabled channels: {len(channels)}")
         for ch in channels:
             print(f"    * [{ch.platform}] {ch.name} -> {ch.url}")
@@ -69,6 +74,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--url", help="Download and package a specific YouTube or Instagram video URL.")
     parser.add_argument("--platform", choices=["youtube", "instagram"], help="Filter channel selection to one platform.")
+    parser.add_argument("--count", type=int, default=1, help="Number of uploads to process in this run (default: 1).")
     parser.add_argument("--no-ai", action="store_true", help="Skip Amazon Bedrock and use source metadata fallback.")
     args = parser.parse_args(argv)
 
@@ -93,72 +99,82 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     known_keys = posted_keys(config.history_path)
+    run_count = 1 if args.url else max(1, args.count)
 
-    if args.url:
-        video = download_video_url(config, args.url)
-    else:
-        video = pick_and_download(
-            config,
-            known_keys,
-            platform_filter=args.platform,
-        )
+    for run_idx in range(run_count):
+        if run_count > 1:
+            print(f"\n=== Upload {run_idx + 1} of {run_count} ===")
 
-    print(f"Downloaded: {video.file_path} ({video.channel_name} / {video.platform})")
+        if args.url:
+            videos = [download_video_url(config, args.url)]
+        else:
+            videos = pick_and_download(
+                config,
+                known_keys,
+                platform_filter=args.platform,
+                platform_counts=recent_platform_counts(config.history_path),
+            )
 
-    metadata = generate_metadata(config, video, use_ai=not args.no_ai)
-    print(f"Title ({metadata.model_used}): {metadata.title}")
-    print(f"Thumbnail headline: {metadata.thumbnail_headline}")
+        for video in videos:
+            print(f"Downloaded: {video.file_path} ({video.channel_name} / {video.platform})")
 
-    thumb_path = video.file_path.with_suffix(".thumb.jpg")
-    kicker = f"{video.platform} · {video.channel_name}"
-    render_thumbnail(video.file_path, metadata.thumbnail_headline, kicker, thumb_path)
-    print(f"Thumbnail rendered: {thumb_path}")
+            metadata = generate_metadata(config, video, use_ai=not args.no_ai)
+            print(f"Title ({metadata.model_used}): {metadata.title}")
+            print(f"Thumbnail headline: {metadata.thumbnail_headline}")
 
-    if args.dry_run:
-        print("\n--- DRY RUN DESCRIPTION ---")
-        print(metadata.description)
-        print(f"Tags: {', '.join(metadata.tags)}")
-        print("Dry run complete. Nothing was uploaded or added to posted_history.json.")
-        return 0
+            thumb_path = video.file_path.with_suffix(".thumb.jpg")
+            kicker = f"{video.platform} · {video.channel_name}"
+            render_thumbnail(video.file_path, metadata.thumbnail_headline, kicker, thumb_path)
+            print(f"Thumbnail rendered: {thumb_path}")
 
-    date_stamp = datetime.now().strftime("%Y-%m-%d")
-    base_name = _safe_filename(metadata.title, fallback=video.video_id)
+            if args.dry_run:
+                print("\n--- DRY RUN DESCRIPTION ---")
+                print(metadata.description)
+                print(f"Tags: {', '.join(metadata.tags)}")
+                print("Dry run complete. Nothing was uploaded or added to posted_history.json.")
+                continue
 
-    drive_video_id: str | None = None
-    drive_thumb_id: str | None = None
-    if config.post_to_drive:
-        folder_id = ensure_folder(config)
-        drive_video_id = upload_drive(
-            config,
-            video.file_path,
-            folder_id,
-            remote_name=f"{date_stamp}_{base_name}.mp4",
-        )
-        drive_thumb_id = upload_drive(
-            config,
-            thumb_path,
-            folder_id,
-            remote_name=f"{date_stamp}_{base_name}_thumb.jpg",
-        )
-        print(f"Uploaded to Google Drive: video_id={drive_video_id}, thumb_id={drive_thumb_id}")
+            date_stamp = datetime.now().strftime("%Y-%m-%d")
+            base_name = _safe_filename(metadata.title, fallback=video.video_id)
 
-    youtube_video_id: str | None = None
-    if config.post_to_youtube:
-        youtube_video_id = upload_youtube(config, video.file_path, thumb_path, metadata)
-        print(f"Uploaded to YouTube: https://www.youtube.com/watch?v={youtube_video_id}")
+            drive_video_id: str | None = None
+            drive_thumb_id: str | None = None
+            if config.post_to_drive:
+                folder_id = ensure_folder(config)
+                drive_video_id = upload_drive(
+                    config,
+                    video.file_path,
+                    folder_id,
+                    remote_name=f"{date_stamp}_{base_name}.mp4",
+                )
+                drive_thumb_id = upload_drive(
+                    config,
+                    thumb_path,
+                    folder_id,
+                    remote_name=f"{date_stamp}_{base_name}_thumb.jpg",
+                )
+                print(f"Uploaded to Google Drive: video_id={drive_video_id}, thumb_id={drive_thumb_id}")
 
-    record_post(
-        config.history_path,
-        key=video.history_key,
-        platform=video.platform,
-        channel_name=video.channel_name,
-        source_url=video.source_url,
-        title=metadata.title,
-        drive_video_id=drive_video_id,
-        drive_thumb_id=drive_thumb_id,
-        youtube_video_id=youtube_video_id,
-    )
-    print(f"Recorded {video.history_key} in {config.history_path}")
+            youtube_video_id: str | None = None
+            if config.post_to_youtube:
+                youtube_video_id = upload_youtube(config, video.file_path, thumb_path, metadata)
+                print(f"Uploaded to YouTube: https://www.youtube.com/watch?v={youtube_video_id}")
+
+            part_keys = video.part_keys or [video.history_key]
+            record_post(
+                config.history_path,
+                key=video.history_key,
+                platform=video.platform,
+                channel_name=video.channel_name,
+                source_url=video.source_url,
+                title=metadata.title,
+                drive_video_id=drive_video_id,
+                drive_thumb_id=drive_thumb_id,
+                youtube_video_id=youtube_video_id,
+                part_keys=part_keys,
+            )
+            known_keys.update(part_keys)
+            print(f"Recorded {', '.join(part_keys)} in {config.history_path}")
     return 0
 
 

@@ -54,6 +54,8 @@ class DownloadedVideo:
     duration: float | None
     tags: list[str] = field(default_factory=list)
     file_path: Path = Path()
+    part_keys: list[str] = field(default_factory=list)
+    part_urls: list[str] = field(default_factory=list)
 
     @property
     def history_key(self) -> str:
@@ -726,6 +728,190 @@ def _download_direct_mp4(candidate: CandidateVideo, output_dir: Path) -> Downloa
     )
 
 
+_PART_PATTERNS = [
+    re.compile(r"(?i)(?:#|\b)(?:part|pt|episode|ep)\.?\s*[-:]?\s*(\d{1,2})\b"),
+    re.compile(r"(?i)\bp\s*[-:]?\s*(\d{1,2})\b(?=\s*(?:$|[|:\-\)\]]))"),
+    re.compile(r"[\(\[]\s*(\d{1,2})\s*/\s*\d{1,2}\s*[\)\]]"),
+    re.compile(r"(?:పార్ట్|భాగం)\s*[-:]?\s*(\d{1,2})"),
+]
+
+
+def extract_part_info(title: str) -> tuple[str, int | None]:
+    """Return (normalized_base_title, part_number) for detecting multi-part video series."""
+    raw = (title or "").strip()
+    if not raw:
+        return "", None
+
+    part_num: int | None = None
+    cleaned = raw
+    for pat in _PART_PATTERNS:
+        match = pat.search(cleaned)
+        if match:
+            if part_num is None:
+                part_num = int(match.group(1))
+            cleaned = pat.sub(" ", cleaned)
+
+    # Strip hashtags, common separator punctuation, and emojis/symbols for clean base matching.
+    cleaned = re.sub(r"#\S+", " ", cleaned)
+    cleaned = re.sub(r"[|:\-–—_\[\]\(\)\"'!?.,/]+", " ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().lower()
+    return cleaned, part_num
+
+
+def group_video_parts(
+    candidates: list[CandidateVideo],
+    picked: CandidateVideo,
+    posted_keys: set[str],
+) -> list[CandidateVideo]:
+    """Find all unposted parts of a multi-part series matching picked, sorted Part 1..N."""
+    picked_base, picked_part = extract_part_info(picked.title)
+    if len(re.sub(r"\s+", "", picked_base)) < 4:
+        return [picked]
+
+    matched: list[tuple[int, int, CandidateVideo]] = []
+    has_explicit_part = picked_part is not None
+    for idx, cand in enumerate(candidates):
+        cand_base, cand_part = extract_part_info(cand.title)
+        if cand_base != picked_base:
+            continue
+        if cand_part is not None:
+            has_explicit_part = True
+        sort_num = cand_part if cand_part is not None else 1
+        matched.append((sort_num, idx, cand))
+
+    if not has_explicit_part or len(matched) <= 1:
+        return [picked]
+
+    # Deduplicate by video_id, sort by part number ascending, and skip already-posted parts.
+    seen_ids: set[str] = set()
+    ordered: list[CandidateVideo] = []
+    for _, _, cand in sorted(matched, key=lambda row: (row[0], row[1])):
+        if cand.video_id in seen_ids:
+            continue
+        seen_ids.add(cand.video_id)
+        if f"{cand.platform}:{cand.video_id}" not in posted_keys:
+            ordered.append(cand)
+
+    return ordered or [picked]
+
+
+def _probe_stream_info(video_path: Path) -> tuple[int, int, bool]:
+    """Return (width, height, has_audio) via ffprobe."""
+    proc = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_streams",
+            str(video_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    width, height, has_audio = 1080, 1920, False
+    if proc.returncode != 0:
+        return width, height, has_audio
+    try:
+        info = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return width, height, has_audio
+    for stream in info.get("streams") or []:
+        if stream.get("codec_type") == "video":
+            w = int(stream.get("width") or 1080)
+            h = int(stream.get("height") or 1920)
+            width = w - (w % 2)
+            height = h - (h % 2)
+        elif stream.get("codec_type") == "audio":
+            has_audio = True
+    return max(2, width), max(2, height), has_audio
+
+
+def merge_video_files(video_paths: list[Path], destination: Path) -> Path:
+    """Concatenate multiple part MP4s in order into one normalized full MP4."""
+    if not video_paths:
+        raise ValueError("video_paths cannot be empty")
+    if len(video_paths) == 1:
+        return video_paths[0]
+
+    target_w, target_h, _ = _probe_stream_info(video_paths[0])
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = ["ffmpeg", "-y"]
+    filter_parts: list[str] = []
+    concat_inputs: list[str] = []
+
+    for idx, path in enumerate(video_paths):
+        cmd.extend(["-i", str(path)])
+        _, _, has_audio = _probe_stream_info(path)
+        filter_parts.append(
+            f"[{idx}:v]scale={target_w}:{target_h}:force_original_aspect_ratio=decrease,"
+            f"pad={target_w}:{target_h}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps=30,format=yuv420p[v{idx}]"
+        )
+        if has_audio:
+            filter_parts.append(
+                f"[{idx}:a]aresample=48000:async=1,aformat=channel_layouts=stereo[a{idx}]"
+            )
+        else:
+            filter_parts.append(f"anullsrc=channel_layout=stereo:sample_rate=48000:d=0.1[a{idx}]")
+        concat_inputs.append(f"[v{idx}][a{idx}]")
+
+    n = len(video_paths)
+    filter_parts.append(f"{''.join(concat_inputs)}concat=n={n}:v=1:a=1[vout][aout]")
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[vout]",
+            "-map",
+            "[aout]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "128k",
+            "-movflags",
+            "+faststart",
+            str(destination),
+        ]
+    )
+    subprocess.run(cmd, capture_output=True, text=True, check=True)
+    if not destination.exists() or destination.stat().st_size == 0:
+        raise FileNotFoundError(f"Merged video file missing or empty: {destination}")
+    return destination
+
+
+def choose_platform_order(
+    available_platforms: list[str],
+    platform_weights: dict[str, int] | None,
+    platform_counts: dict[str, int] | None,
+    rng: random.Random,
+) -> list[str]:
+    """Order platforms using cycle-quota weighted priority (e.g. 14 youtube : 6 instagram)."""
+    unique = list(dict.fromkeys(available_platforms))
+    if len(unique) <= 1:
+        return unique
+
+    weights_cfg = platform_weights or {}
+    counts_cfg = platform_counts or {}
+    raw_weights = [max(1, int(weights_cfg.get(p, 1))) for p in unique]
+    remaining = [max(0, w - int(counts_cfg.get(p, 0))) for p, w in zip(unique, raw_weights)]
+
+    pick_weights = remaining if sum(remaining) > 0 else raw_weights
+    primary = rng.choices(unique, weights=pick_weights, k=1)[0]
+    rest = [p for p in unique if p != primary]
+    rng.shuffle(rest)
+    return [primary] + rest
+
+
 def download_candidate(
     config: Config, candidate: CandidateVideo, *, output_dir: Path | None = None
 ) -> DownloadedVideo:
@@ -745,14 +931,99 @@ def download_candidate(
     )
 
 
+def _download_series(
+    config: Config,
+    parts: list[CandidateVideo],
+    *,
+    combine_parts: bool,
+    socialcrawl_yt_attempted: bool,
+) -> tuple[list[DownloadedVideo], bool]:
+    """Download one video or all parts of a multi-part story, merging into a full video if enabled."""
+    downloaded: list[DownloadedVideo] = []
+    for part in parts:
+        try:
+            dl = download_candidate(config, part)
+        except Exception as exc:
+            msg = str(exc)
+            if (
+                part.platform == "youtube"
+                and "confirm you" in msg.lower()
+                and "bot" in msg.lower()
+                and config.socialcrawl_api_key
+                and not socialcrawl_yt_attempted
+                and os.environ.get("SOCIALCRAWL_YOUTUBE_FALLBACK", "").strip().lower()
+                in {"1", "yes", "true", "on"}
+            ):
+                socialcrawl_yt_attempted = True
+                print("YouTube bot check triggered; trying SocialCrawl once...")
+                dl = _download_youtube_socialcrawl(
+                    config, part.url, channel=part.channel, candidate=part
+                )
+            else:
+                raise
+        dl.part_keys = [dl.history_key]
+        dl.part_urls = [dl.source_url]
+        downloaded.append(dl)
+
+    if len(downloaded) == 1:
+        return downloaded, socialcrawl_yt_attempted
+
+    if not combine_parts:
+        return downloaded, socialcrawl_yt_attempted
+
+    first = downloaded[0]
+    base_title, _ = extract_part_info(first.original_title)
+    pretty_base = first.original_title
+    for pat in _PART_PATTERNS:
+        pretty_base = pat.sub(" ", pretty_base)
+    pretty_base = re.sub(r"\s+", " ", pretty_base).strip(" -:|") or base_title or first.channel_name
+
+    merged_path = config.output_dir / f"{first.platform}_{_sanitize_stem(first.video_id)}_full.mp4"
+    merge_video_files([d.file_path for d in downloaded], merged_path)
+
+    total_duration = (
+        sum(d.duration for d in downloaded if d.duration is not None)
+        if all(d.duration is not None for d in downloaded)
+        else None
+    )
+    all_tags: list[str] = []
+    for d in downloaded:
+        for tag in d.tags:
+            if tag not in all_tags:
+                all_tags.append(tag)
+    combined_desc = "\n\n".join(
+        f"Part {idx + 1}: {d.original_description or d.original_title}"
+        for idx, d in enumerate(downloaded)
+    )
+
+    merged = DownloadedVideo(
+        platform=first.platform,
+        video_id=first.video_id,
+        source_url=first.source_url,
+        channel_name=first.channel_name,
+        channel_url=first.channel_url,
+        niche=first.niche,
+        original_title=f"{pretty_base} (Full Story - {len(downloaded)} Parts)",
+        original_description=combined_desc,
+        uploader=first.uploader,
+        duration=total_duration,
+        tags=all_tags[:15],
+        file_path=merged_path,
+        part_keys=[d.history_key for d in downloaded],
+        part_urls=[d.source_url for d in downloaded],
+    )
+    return [merged], socialcrawl_yt_attempted
+
+
 def pick_and_download(
     config: Config,
     posted_keys: set[str],
     *,
     platform_filter: str | None = None,
+    platform_counts: dict[str, int] | None = None,
     rng: random.Random | None = None,
-) -> DownloadedVideo:
-    """Randomly pick a channel, pick a random recent unposted video, and download it."""
+) -> list[DownloadedVideo]:
+    """Weighted-random pick of channel + random unposted video (combining multi-part stories)."""
     selection, channels = load_channels(config, platform_filter=platform_filter)
     if not channels:
         raise RuntimeError(
@@ -760,13 +1031,25 @@ def pick_and_download(
             "Add your public YouTube/Instagram channels and set enabled: true."
         )
 
-    pool_size = max(1, int(selection.get("recent_pool_size", 15)))
+    pool_size = max(1, int(selection.get("recent_pool_size", 30)))
     max_duration = max(0, int(selection.get("max_duration_seconds", 0)))
     retry_others = bool(selection.get("retry_other_channels_on_failure", True))
+    combine_parts = bool(selection.get("combine_parts", True))
+    platform_weights = selection.get("platform_weights") or {"youtube": 14, "instagram": 6}
 
     rand = rng or random.Random()
-    order = list(channels)
-    rand.shuffle(order)
+    by_platform: dict[str, list[ChannelSource]] = {}
+    for ch in channels:
+        by_platform.setdefault(ch.platform, []).append(ch)
+    for plat_channels in by_platform.values():
+        rand.shuffle(plat_channels)
+
+    plat_order = choose_platform_order(
+        list(by_platform.keys()), platform_weights, platform_counts, rand
+    )
+    order: list[ChannelSource] = []
+    for plat in plat_order:
+        order.extend(by_platform[plat])
     if not retry_others:
         order = order[:1]
 
@@ -792,38 +1075,33 @@ def pick_and_download(
 
         rand.shuffle(unposted)
         for pick in unposted[:2]:
-            print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
+            parts = group_video_parts(candidates, pick, posted_keys)
+            if len(parts) > 1:
+                print(
+                    f"Detected {len(parts)}-part series for '{pick.title}': "
+                    + ", ".join(p.video_id for p in parts)
+                )
+            else:
+                print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
             try:
-                return download_candidate(config, pick)
+                videos, socialcrawl_yt_attempted = _download_series(
+                    config,
+                    parts,
+                    combine_parts=combine_parts,
+                    socialcrawl_yt_attempted=socialcrawl_yt_attempted,
+                )
+                return videos
             except Exception as exc:
                 msg = str(exc)
+                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
                 if (
                     channel.platform == "youtube"
                     and "confirm you" in msg.lower()
                     and "bot" in msg.lower()
                 ):
-                    if (
-                        config.socialcrawl_api_key
-                        and not socialcrawl_yt_attempted
-                        and os.environ.get("SOCIALCRAWL_YOUTUBE_FALLBACK", "").strip().lower()
-                        in {"1", "yes", "true", "on"}
-                    ):
-                        socialcrawl_yt_attempted = True
-                        print("YouTube bot check triggered; trying SocialCrawl once...")
-                        try:
-                            return _download_youtube_socialcrawl(
-                                config,
-                                pick.url,
-                                channel=channel,
-                                candidate=pick,
-                            )
-                        except Exception as sc_exc:
-                            msg = f"{msg}; SocialCrawl fallback: {sc_exc}"
-                    errors.append(f"{channel.name} ({pick.video_id}): {msg}")
                     youtube_bot_blocked = True
                     print("YouTube blocked on this IP; skipping remaining YouTube channels.")
                     break
-                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
                 continue
 
     detail = "; ".join(errors) if errors else "unknown error"

@@ -122,11 +122,18 @@ def _parse_json_object(raw: str) -> dict:
 
 
 def _credit_block(video: DownloadedVideo) -> str:
+    urls = video.part_urls if len(video.part_urls) > 1 else [video.source_url]
+    if len(urls) == 1:
+        source_lines = f"Original Video: {urls[0]}"
+    else:
+        source_lines = "\n".join(
+            f"Original Video (Part {idx + 1}): {u}" for idx, u in enumerate(urls)
+        )
     return (
         "--- Source Credit ---\n"
         f"Creator / Channel: {video.channel_name} ({video.platform.title()})\n"
         f"Channel URL: {video.channel_url}\n"
-        f"Original Video: {video.source_url}"
+        f"{source_lines}"
     )
 
 
