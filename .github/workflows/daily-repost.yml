@@ -1,10 +1,11 @@
-# Runs once daily at 10:00 AM IST (04:30 UTC) on GitHub's cloud runner,
+# Runs twice daily at 10:00 AM IST (04:30 UTC) and 06:00 PM IST (12:30 UTC) on GitHub's cloud runner,
 # so it keeps working even when your Mac is turned off.
 name: Daily Social Video Repost
 
 on:
   schedule:
     - cron: "30 4 * * *"
+    - cron: "30 12 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

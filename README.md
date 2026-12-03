@@ -64,7 +64,7 @@ Run a real upload manually (defaults to `YOUTUBE_PRIVACY=private` until you chan
 
 ## 3. GitHub Actions Daily Schedule
 
-Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs once every day at **10:00 AM IST (`30 4 * * *` UTC)** and also supports manual runs via **Run workflow**.
+Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs twice every day at **10:00 AM IST (`30 4 * * *` UTC)** and **6:00 PM IST (`30 12 * * *` UTC)** and also supports manual runs via **Run workflow**.
 
 Add these repository **Secrets** in GitHub (**Settings → Secrets and variables → Actions**), or run `./scripts/sync_github_secrets.sh` inside your pushed repo to copy them directly from `../youtube-agent-skill/automation`:
 
