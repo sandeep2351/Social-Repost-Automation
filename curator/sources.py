@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 import http.cookiejar
 import json
+import os
 from pathlib import Path
 import random
 import re
@@ -801,7 +802,12 @@ def pick_and_download(
                     and "confirm you" in msg.lower()
                     and "bot" in msg.lower()
                 ):
-                    if config.socialcrawl_api_key and not socialcrawl_yt_attempted:
+                    if (
+                        config.socialcrawl_api_key
+                        and not socialcrawl_yt_attempted
+                        and os.environ.get("SOCIALCRAWL_YOUTUBE_FALLBACK", "").strip().lower()
+                        in {"1", "yes", "true", "on"}
+                    ):
                         socialcrawl_yt_attempted = True
                         print("YouTube bot check triggered; trying SocialCrawl once...")
                         try:
