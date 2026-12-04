@@ -53,6 +53,13 @@
       "enabled": true
     },
     {
+      "name": "Bitcom Reboot",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@bitcomReboot/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
