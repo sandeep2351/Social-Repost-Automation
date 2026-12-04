@@ -113,6 +113,7 @@ class Config:
         yt_cookies = os.environ.get("YT_COOKIES_FILE", "").strip()
         self.ig_cookies_file = _resolve_path(ig_cookies) if ig_cookies else None
         self.yt_cookies_file = _resolve_path(yt_cookies) if yt_cookies else None
+        self.yt_cookies_browser = os.environ.get("YT_COOKIES_BROWSER", "").strip()
 
         self.channels_path = PROJECT_ROOT / "channels.json"
         self.state_dir = PROJECT_ROOT / "state"

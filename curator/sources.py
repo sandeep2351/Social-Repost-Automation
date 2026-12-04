@@ -139,6 +139,8 @@ def _ydl_base_opts(config: Config, platform: str) -> dict:
     cookie_file = config.ig_cookies_file if platform == "instagram" else config.yt_cookies_file
     if cookie_file and cookie_file.exists():
         opts["cookiefile"] = str(cookie_file)
+    elif platform == "youtube" and config.yt_cookies_browser:
+        opts["cookiesfrombrowser"] = (config.yt_cookies_browser,)
     return opts
 
 
