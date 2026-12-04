@@ -12,6 +12,7 @@ from .google_auth import connect_all
 from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
 from .publish import ensure_folder, upload_drive, upload_youtube
+from .schedule import install as install_schedule, remove as remove_schedule
 from .sources import download_video_url, load_channels, pick_and_download
 from .thumbnail import render_thumbnail
 
@@ -67,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--check", action="store_true", help="Verify tools, tokens, and channels.")
     parser.add_argument("--auth", action="store_true", help="Run Google OAuth sign-in for YouTube and Drive.")
+    parser.add_argument("--schedule", action="store_true", help="Install macOS LaunchAgent (10:00 and 18:00 local time).")
+    parser.add_argument("--unschedule", action="store_true", help="Remove macOS LaunchAgent.")
     parser.add_argument(
         "--dry-run",
         action="store_true",
@@ -82,6 +85,14 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.auth:
         connect_all(config)
+        return 0
+
+    if args.schedule:
+        install_schedule()
+        return 0
+
+    if args.unschedule:
+        remove_schedule()
         return 0
 
     if args.check:

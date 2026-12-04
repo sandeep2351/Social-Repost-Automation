@@ -1107,5 +1107,12 @@ def pick_and_download(
                     break
                 continue
 
+    if youtube_bot_blocked and not (config.yt_cookies_file and config.yt_cookies_file.exists()):
+        raise RuntimeError(
+            "YouTube blocked downloads from this server IP ('Sign in to confirm you're not a bot'). "
+            "Add YT_COOKIES_TXT to GitHub Secrets (or run locally on your Mac / use platform=any so Instagram channels can run). "
+            f"Details: {'; '.join(errors)}"
+        )
+
     detail = "; ".join(errors) if errors else "unknown error"
     raise RuntimeError(f"Could not download any unposted video from configured channels: {detail}")

@@ -65,7 +65,16 @@ Run a real upload manually (defaults to `YOUTUBE_PRIVACY=public`):
 
 ## 3. GitHub Actions Daily Schedule
 
-Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs twice every day at **10:00 AM IST (`30 4 * * *` UTC)** and **6:00 PM IST (`30 12 * * *` UTC)** and also supports manual runs via **Run workflow**.
+Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs twice every day at **09:47 AM IST (`17 4 * * *` UTC)** and **05:47 PM IST (`17 12 * * *` UTC)** and also supports manual runs via **Run workflow**.
+
+> **Important for YouTube downloads on GitHub Actions**: GitHub's cloud runner IPs trigger YouTube's *"Sign in to confirm you're not a bot"* check unless `YT_COOKIES_TXT` is set. Export YouTube cookies from Chrome on your Mac and upload them to GitHub Secrets:
+> ```bash
+> .venv/bin/yt-dlp --cookies-from-browser chrome --cookies /tmp/yt_cookies.txt --skip-download "https://www.youtube.com/watch?v=rRiikBLSXY8" && gh secret set YT_COOKIES_TXT < /tmp/yt_cookies.txt && rm -f /tmp/yt_cookies.txt
+> ```
+> Alternatively, install the macOS local schedule (`10:00 AM` & `6:00 PM` when your Mac is awake) which downloads YouTube without cookies:
+> ```bash
+> .venv/bin/python -m curator.run --schedule
+> ```
 
 Add these repository **Secrets** in GitHub (**Settings → Secrets and variables → Actions**), or run `./scripts/sync_github_secrets.sh` inside your pushed repo to copy them directly from `../youtube-agent-skill/automation`:
 
