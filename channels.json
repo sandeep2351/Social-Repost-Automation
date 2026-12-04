@@ -46,6 +46,13 @@
       "enabled": true
     },
     {
+      "name": "Uncover Clips",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@Uncoverclips/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
