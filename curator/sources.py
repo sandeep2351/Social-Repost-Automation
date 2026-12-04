@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import random
 import re
+import shutil
 import subprocess
 import urllib.error
 import urllib.parse
@@ -130,6 +131,11 @@ def _ydl_base_opts(config: Config, platform: str) -> dict:
         "retries": 3,
         "socket_timeout": 30,
     }
+    if platform == "youtube":
+        if shutil.which("deno"):
+            opts["js_runtimes"] = {"deno": {}}
+        elif shutil.which("node"):
+            opts["js_runtimes"] = {"node": {}}
     cookie_file = config.ig_cookies_file if platform == "instagram" else config.yt_cookies_file
     if cookie_file and cookie_file.exists():
         opts["cookiefile"] = str(cookie_file)
