@@ -65,7 +65,7 @@ Run a real upload manually (defaults to `YOUTUBE_PRIVACY=public`):
 
 ## 3. GitHub Actions Daily Schedule
 
-Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs twice every day at **09:47 AM IST (`17 4 * * *` UTC)** and **05:47 PM IST (`17 12 * * *` UTC)** and also supports manual runs via **Run workflow**.
+Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` is triggered via `workflow_dispatch` (by your `cron-job.org` schedule at **10:00 AM IST** and **6:00 PM IST**, or manually via **Run workflow**).
 
 > **Important for YouTube downloads on GitHub Actions**: GitHub's cloud runner IPs trigger YouTube's *"Sign in to confirm you're not a bot"* check unless `YT_COOKIES_TXT` is set. Export YouTube cookies from Chrome on your Mac and upload them to GitHub Secrets:
 > ```bash

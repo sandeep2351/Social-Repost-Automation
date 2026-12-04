@@ -1,11 +1,8 @@
-# Runs twice daily at 09:47 AM IST (04:17 UTC) and 05:47 PM IST (12:17 UTC) on GitHub's cloud runner,
-# using off-peak minutes (:17 instead of :00/:30) so GitHub's cron scheduler is less likely to drop/delay runs.
+# Triggered twice daily via external scheduler (cron-job.org) calling workflow_dispatch
+# at 10:00 AM IST and 06:00 PM IST, or manually from the GitHub Actions tab.
 name: Daily Social Video Repost
 
 on:
-  schedule:
-    - cron: "17 4 * * *"
-    - cron: "17 12 * * *"
   workflow_dispatch:
     inputs:
       dry_run:
