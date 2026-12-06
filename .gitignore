@@ -8,6 +8,8 @@ __pycache__/
 .env
 secrets/
 cookies/
+cookies.txt
+*.cookies.txt
 
 # Generated media & logs
 output/

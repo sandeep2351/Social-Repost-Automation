@@ -60,6 +60,7 @@ jobs:
           SOCIALCRAWL_API_KEY: ${{ secrets.SOCIALCRAWL_API_KEY }}
           IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
+          YT_PROXY: ${{ secrets.YT_PROXY }}
         run: |
           python - << 'PY'
           import os
@@ -113,6 +114,8 @@ jobs:
               yt_path = cookies_dir / "youtube.txt"
               yt_path.write_text(os.environ["YT_COOKIES_TXT"], encoding="utf-8")
               lines.append(f"YT_COOKIES_FILE={yt_path}")
+          if os.environ.get("YT_PROXY", "").strip():
+              lines.append(f"YT_PROXY={os.environ['YT_PROXY'].strip()}")
 
           Path(".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY

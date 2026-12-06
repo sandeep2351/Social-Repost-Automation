@@ -88,4 +88,6 @@ Add these repository **Secrets** in GitHub (**Settings → Secrets and variables
 | `YOUTUBE_PRIVACY` | Optional | `public` (default), `private`, or `unlisted` |
 | `SOCIALCRAWL_API_KEY` | Recommended | SocialCrawl `sc_...` key to fetch public Instagram Reels without cookies |
 | `IG_COOKIES_TXT` | Optional | Netscape `cookies.txt` for Instagram (only needed if not using `SOCIALCRAWL_API_KEY`) |
+| `YT_COOKIES_TXT` | Recommended | Netscape `cookies.txt` for YouTube exported from an Incognito/dedicated session |
+| `YT_PROXY` | Optional | HTTP/SOCKS5 proxy URL (`http://...` or `socks5://...`) for `yt-dlp` on GitHub runners |
 | `YT_COOKIES_TXT` | Optional | Netscape `cookies.txt` for YouTube if GitHub runner IPs hit bot checks |

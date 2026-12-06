@@ -136,6 +136,8 @@ def _ydl_base_opts(config: Config, platform: str) -> dict:
             opts["js_runtimes"] = {"deno": {}}
         elif shutil.which("node"):
             opts["js_runtimes"] = {"node": {}}
+        if config.yt_proxy:
+            opts["proxy"] = config.yt_proxy
     cookie_file = config.ig_cookies_file if platform == "instagram" else config.yt_cookies_file
     if cookie_file and cookie_file.exists():
         opts["cookiefile"] = str(cookie_file)
