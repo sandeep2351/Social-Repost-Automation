@@ -74,6 +74,27 @@
       "enabled": true
     },
     {
+      "name": "Blazing Owl Telugu",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@BlazingOwlTelugu/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "CV Telugu 23",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@CVTelugu.23/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "AI VANI",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@AI_VANI-h4h/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
