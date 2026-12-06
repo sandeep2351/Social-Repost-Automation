@@ -17,6 +17,76 @@ from .sources import download_video_url, load_channels, pick_and_download
 from .thumbnail import render_thumbnail
 
 
+
+# ============================================================
+# WATERMARK REMOVAL GATEWAY
+# ============================================================
+
+WATERMARK_CHANNELS = {
+    "blazing owl telugu",
+    "storynungs",
+}
+
+
+def remove_watermark_if_required(video):
+    channel_name = video.channel_name.strip().lower()
+
+    if channel_name not in WATERMARK_CHANNELS:
+        print(f"Skipping watermark removal for: {video.channel_name}")
+        return
+
+    gateway_url = os.getenv(
+        "WATERMARK_GATEWAY_URL",
+        "http://localhost:8000"
+    ).rstrip("/")
+
+    gateway_api_key = os.getenv("GATEWAY_API_KEY", "")
+
+    print(f"Calling watermark gateway for: {video.channel_name}")
+
+    try:
+        with open(video.file_path, "rb") as file:
+            response = requests.post(
+                f"{gateway_url}/api/v1/remove-watermark",
+                files={
+                    "video": (
+                        video.file_path.name,
+                        file,
+                        "video/mp4"
+                    )
+                },
+                headers={
+                    "x-gateway-key": gateway_api_key
+                },
+                timeout=(30, 600)
+            )
+
+        response.raise_for_status()
+
+        removed = response.headers.get(
+            "X-Watermark-Removed", "false"
+        ).lower() == "true"
+
+        if removed:
+            temp_path = video.file_path.with_name(
+                video.file_path.stem
+                + ".processed"
+                + video.file_path.suffix
+            )
+
+            temp_path.write_bytes(response.content)
+            os.replace(temp_path, video.file_path)
+
+            print(f"Watermark removed successfully: {video.file_path}")
+        else:
+            print("Watermark removal unsuccessful. Keeping original video.")
+
+    except Exception as exc:
+        print(
+            f"Watermark gateway failed: {exc}. "
+            "Continuing with original video."
+        )
+
 def _safe_filename(name: str, fallback: str = "video") -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9._ -]+", "", name).strip()
     cleaned = re.sub(r"\s+", "_", cleaned)[:80]
@@ -128,6 +198,9 @@ def main(argv: list[str] | None = None) -> int:
 
         for video in videos:
             print(f"Downloaded: {video.file_path} ({video.channel_name} / {video.platform})")
+
+             # Remove watermark only for the selected channels
+            remove_watermark_if_required(video)
 
             metadata = generate_metadata(config, video, use_ai=not args.no_ai)
             print(f"Title ({metadata.model_used}): {metadata.title}")

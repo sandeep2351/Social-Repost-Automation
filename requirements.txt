@@ -1,5 +1,15 @@
+
 yt-dlp[default]>=2024.12.0
 google-api-python-client>=2.140.0
 google-auth-oauthlib>=1.2.0
 google-auth-httplib2>=0.2.0
 Pillow>=10.4.0
+
+# FastAPI Gateway
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+python-multipart>=0.0.9
+
+# HTTP Requests and Environment Configuration
+requests>=2.32.0
+python-dotenv>=1.0.1
