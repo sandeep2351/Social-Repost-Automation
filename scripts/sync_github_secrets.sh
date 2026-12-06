@@ -45,7 +45,22 @@ for path in sys.argv[1:]:
         k, v = line.split("=", 1)
         vals[k.strip()] = v.strip().strip('"').strip("'")
 
-    for key in ("AWS_BEARER_TOKEN_BEDROCK", "DRIVE_FOLDER_ID", "YOUTUBE_PRIVACY", "SOCIALCRAWL_API_KEY"):
+    for key in (
+        "AWS_BEARER_TOKEN_BEDROCK",
+        "DRIVE_FOLDER_ID",
+        "YOUTUBE_PRIVACY",
+        "SOCIALCRAWL_API_KEY",
+        "WATERMARK_GATEWAY_URL",
+        "GATEWAY_API_KEY",
+        "CLEANVID_API_KEY",
+        "CLEANVID_BASE_URL",
+        "DEWATERMARK_API_KEY",
+        "ERASEWATERMARK_API_KEY",
+        "PIXMIND_API_KEY",
+        "PIXMIND_ENGINE",
+        "PIXMIND_DEFAULT_REGIONS",
+        "PUBLIC_BASE_URL",
+    ):
         val = vals.get(key, "").strip()
         if val:
             subprocess.run(["gh", "secret", "set", key], input=val, text=True, check=True)

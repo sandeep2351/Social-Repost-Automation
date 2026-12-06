@@ -61,6 +61,16 @@ jobs:
           IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
           YT_PROXY: ${{ secrets.YT_PROXY }}
+          WATERMARK_GATEWAY_URL: ${{ secrets.WATERMARK_GATEWAY_URL }}
+          GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
+          CLEANVID_API_KEY: ${{ secrets.CLEANVID_API_KEY }}
+          CLEANVID_BASE_URL: ${{ secrets.CLEANVID_BASE_URL }}
+          DEWATERMARK_API_KEY: ${{ secrets.DEWATERMARK_API_KEY }}
+          ERASEWATERMARK_API_KEY: ${{ secrets.ERASEWATERMARK_API_KEY }}
+          PIXMIND_API_KEY: ${{ secrets.PIXMIND_API_KEY }}
+          PIXMIND_ENGINE: ${{ secrets.PIXMIND_ENGINE }}
+          PIXMIND_DEFAULT_REGIONS: ${{ secrets.PIXMIND_DEFAULT_REGIONS }}
+          PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
         run: |
           python - << 'PY'
           import os
@@ -116,6 +126,21 @@ jobs:
               lines.append(f"YT_COOKIES_FILE={yt_path}")
           if os.environ.get("YT_PROXY", "").strip():
               lines.append(f"YT_PROXY={os.environ['YT_PROXY'].strip()}")
+          for key in (
+              "WATERMARK_GATEWAY_URL",
+              "GATEWAY_API_KEY",
+              "CLEANVID_API_KEY",
+              "CLEANVID_BASE_URL",
+              "DEWATERMARK_API_KEY",
+              "ERASEWATERMARK_API_KEY",
+              "PIXMIND_API_KEY",
+              "PIXMIND_ENGINE",
+              "PIXMIND_DEFAULT_REGIONS",
+              "PUBLIC_BASE_URL",
+          ):
+              val = os.environ.get(key, "").strip()
+              if val:
+                  lines.append(f"{key}={val}")
 
           Path(".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
           PY

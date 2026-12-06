@@ -308,6 +308,232 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual((w, h), (360, 640))
             self.assertGreater(duration, 2.2)
 
+    def test_watermark_removal_skips_non_target_channel(self) -> None:
+        from unittest.mock import patch
+        from curator.run import remove_watermark_if_required
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = Path(tmp) / "clip.mp4"
+            vid_path.write_bytes(b"original-bytes")
+            video = DownloadedVideo(
+                platform="youtube",
+                video_id="abc",
+                source_url="https://youtu.be/abc",
+                channel_name="Stories of Mano",
+                channel_url="https://www.youtube.com/@StoriesofMano/shorts",
+                niche="stories",
+                original_title="Demo",
+                original_description="",
+                uploader="Stories of Mano",
+                duration=20.0,
+                file_path=vid_path,
+            )
+            with patch("curator.run.requests.post") as mock_post:
+                remove_watermark_if_required(video)
+                mock_post.assert_not_called()
+            self.assertEqual(vid_path.read_bytes(), b"original-bytes")
+
+    def test_watermark_removal_replaces_file_when_gateway_succeeds(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from curator.run import remove_watermark_if_required
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vid_path = Path(tmp) / "clip.mp4"
+            vid_path.write_bytes(b"original-bytes")
+            video = DownloadedVideo(
+                platform="youtube",
+                video_id="xyz",
+                source_url="https://youtu.be/xyz",
+                channel_name="Blazing Owl Telugu",
+                channel_url="https://www.youtube.com/@BlazingOwlTelugu/shorts",
+                niche="stories",
+                original_title="Demo",
+                original_description="",
+                uploader="Blazing Owl Telugu",
+                duration=20.0,
+                file_path=vid_path,
+            )
+            fake_resp = MagicMock()
+            fake_resp.status_code = 200
+            fake_resp.headers = {"X-Watermark-Removed": "true", "X-Provider": "CleanVid"}
+            fake_resp.content = b"cleaned-mp4-bytes"
+
+            with (
+                patch("curator.run._gateway_healthy", return_value=True),
+                patch("curator.run.requests.post", return_value=fake_resp) as mock_post,
+            ):
+                remove_watermark_if_required(video)
+                mock_post.assert_called_once()
+            self.assertEqual(vid_path.read_bytes(), b"cleaned-mp4-bytes")
+
+    def test_watermark_gateway_autostarts_when_local_unreachable(self) -> None:
+        from unittest.mock import MagicMock, patch
+        from curator.run import _ensure_gateway_url
+
+        fake_proc = MagicMock()
+        fake_proc.poll.return_value = None
+        fake_proc.stderr = None
+
+        with (
+            patch("curator.run._free_local_port", return_value=54321),
+            patch("curator.run.subprocess.Popen", return_value=fake_proc) as mock_popen,
+            patch("curator.run._gateway_healthy", side_effect=[False, True]),
+        ):
+            with _ensure_gateway_url("http://localhost:8000") as resolved_url:
+                self.assertEqual(resolved_url, "http://127.0.0.1:54321")
+        mock_popen.assert_called_once()
+        fake_proc.terminate.assert_called_once()
+
+    def test_gateway_endpoints_and_provider_logic(self) -> None:
+        import asyncio
+        import importlib.util
+        import io
+        from unittest.mock import MagicMock, patch
+        from fastapi import UploadFile
+
+        gateway_path = Path(__file__).resolve().parents[1] / "watermarl-removal-gateway" / "gateway.py"
+        spec = importlib.util.spec_from_file_location("watermark_gateway_test", gateway_path)
+        assert spec and spec.loader
+        gw = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gw)
+
+        health_payload = gw.health()
+        self.assertEqual(health_payload["status"], "healthy")
+        self.assertIn("cleanvid", health_payload["providers"])
+
+        # Auth check
+        upload_bad_auth = UploadFile(filename="clip.mp4", file=io.BytesIO(b"video-bytes"))
+        with patch.object(gw, "GATEWAY_API_KEY", "secret-key"):
+            unauth = asyncio.run(
+                gw.remove_watermark(
+                    video=upload_bad_auth,
+                    source_url=None,
+                    x=None,
+                    y=None,
+                    w=None,
+                    h=None,
+                    regions=None,
+                    x_gateway_key="wrong",
+                )
+            )
+        self.assertEqual(unauth.status_code, 401)
+
+        # Fallback when all providers have no keys
+        upload_ok = UploadFile(filename="clip.mp4", file=io.BytesIO(b"original-video-bytes"))
+        with (
+            patch.object(gw, "GATEWAY_API_KEY", ""),
+            patch.object(gw, "CLEANVID_KEY", ""),
+            patch.object(gw, "DEWATERMARK_KEY", ""),
+            patch.object(gw, "ERASE_KEY", ""),
+            patch.object(gw, "PIXMIND_KEY", ""),
+        ):
+            resp = asyncio.run(
+                gw.remove_watermark(
+                    video=upload_ok,
+                    source_url=None,
+                    x=None,
+                    y=None,
+                    w=None,
+                    h=None,
+                    regions=None,
+                    x_gateway_key="",
+                )
+            )
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers["X-Watermark-Removed"], "false")
+        self.assertEqual(resp.headers["X-Fallback"], "true")
+        self.assertEqual(resp.body, b"original-video-bytes")
+
+        # poll_task unwraps nested data dict
+        with patch.object(
+            gw,
+            "request_json",
+            return_value={"code": 0, "data": {"status": "finished", "download_url": "https://example.com/out.mp4"}},
+        ):
+            res = gw.poll_task("https://example.com/poll", {}, {"finished"}, {"failed"})
+        self.assertEqual(res["download_url"], "https://example.com/out.mp4")
+
+        # dewatermark_remove submits task_id as multipart/form-data
+        calls = []
+
+        def fake_request_json(method, url, **kwargs):
+            calls.append((method, url, kwargs))
+            if url.endswith("/upload"):
+                return {"task_id": "t1", "upload_signed_url": "https://upload.example.com"}
+            if url.endswith("/tasks"):
+                return {"status": "submitted"}
+            if url.endswith("/tasks/t1"):
+                return {"status": "COMPLETED", "download_signed_url": "https://download.example.com"}
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        put_resp = MagicMock()
+        put_resp.raise_for_status.return_value = None
+        with (
+            patch.object(gw, "DEWATERMARK_KEY", "test-key"),
+            patch.object(gw, "request_json", side_effect=fake_request_json),
+            patch.object(gw.HTTP, "put", return_value=put_resp),
+            patch.object(gw, "download_video", return_value=b"cleaned-video"),
+        ):
+            out, provider = gw.dewatermark_remove(b"raw-video", "clip.mp4", {})
+
+        self.assertEqual(out, b"cleaned-video")
+        self.assertEqual(provider, "Dewatermark")
+        submit_call = next(c for c in calls if c[1].endswith("/tasks"))
+        self.assertIn("files", submit_call[2])
+        self.assertNotIn("json", submit_call[2])
+
+        # pixmind_remove uploads via temporary presign and resolves relative statusUrl
+        pm_calls = []
+
+        def fake_pm_request(method, url, **kwargs):
+            pm_calls.append((method, url, kwargs))
+            if url.endswith("/files/presign"):
+                return {
+                    "code": 1000,
+                    "data": {
+                        "uploadId": 77,
+                        "uploadUrl": "https://r2.example.com/upload",
+                        "fileUrl": "https://r2.example.com/file.mp4",
+                    },
+                }
+            if url.endswith("/video/remove-watermark") or url.endswith("/video/remove-subtitles"):
+                return {
+                    "code": 1000,
+                    "data": {
+                        "taskId": "pm1",
+                        "status": "processing",
+                        "statusUrl": "/api-platform/v1/video/cleanup/tasks/pm1",
+                    },
+                }
+            if url == "https://aihub-admin.aimix.pro/api-platform/v1/video/cleanup/tasks/pm1":
+                return {
+                    "code": 1000,
+                    "data": {"status": "ready", "videoUrl": "https://cdn.example.com/pm_out.mp4"},
+                }
+            raise AssertionError(f"Unexpected PixMind URL: {url}")
+
+        with (
+            patch.object(gw, "PIXMIND_KEY", "pm-test-key"),
+            patch.object(gw, "request_json", side_effect=fake_pm_request),
+            patch.object(gw.HTTP, "put", return_value=put_resp),
+            patch.object(gw, "download_video", return_value=b"pixmind-cleaned"),
+        ):
+            pm_out, pm_prov = gw.pixmind_remove(b"raw-video", "clip.mp4", {})
+            self.assertEqual(pm_out, b"pixmind-cleaned")
+            self.assertEqual(pm_prov, "PixMind")
+            self.assertTrue(any(u.endswith("/video/remove-subtitles") for _, u, _ in pm_calls))
+
+            pm_calls.clear()
+            pm_out2, _ = gw.pixmind_remove(
+                b"raw-video",
+                "clip.mp4",
+                {"regions": [{"x": 0.05, "y": 0.04, "w": 0.45, "h": 0.06, "start": 0, "end": 10}]},
+            )
+            self.assertEqual(pm_out2, b"pixmind-cleaned")
+            wm_call = next(c for c in pm_calls if c[1].endswith("/video/remove-watermark"))
+            self.assertEqual(wm_call[2]["json"]["temporaryUploadIds"], [77])
+            self.assertIn("regions", wm_call[2]["json"])
+
 
 if __name__ == "__main__":
     unittest.main()

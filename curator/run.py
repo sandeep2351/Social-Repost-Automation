@@ -1,13 +1,21 @@
 """CLI entry point for the daily social video curator."""
 
 import argparse
+from contextlib import contextmanager
 from datetime import datetime
+import os
 from pathlib import Path
 import re
 import shutil
+import socket
+import subprocess
 import sys
+import time
+from urllib.parse import urlparse
 
-from .config import Config
+import requests
+
+from .config import PROJECT_ROOT, Config
 from .google_auth import connect_all
 from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
@@ -26,62 +34,144 @@ WATERMARK_CHANNELS = {
     "blazing owl telugu",
     "storynungs",
 }
+_GATEWAY_DIR = PROJECT_ROOT / "watermarl-removal-gateway"
 
 
-def remove_watermark_if_required(video):
+def _is_local_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def _free_local_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+def _gateway_healthy(gateway_url: str, timeout: float = 2.0) -> bool:
+    try:
+        resp = requests.get(f"{gateway_url}/health", timeout=timeout)
+        return resp.status_code == 200
+    except requests.RequestException:
+        return False
+
+
+@contextmanager
+def _ensure_gateway_url(configured_url: str):
+    """Yield a reachable gateway base URL, starting the local gateway if needed."""
+    if _gateway_healthy(configured_url):
+        yield configured_url
+        return
+
+    gateway_script = _GATEWAY_DIR / "gateway.py"
+    if not _is_local_url(configured_url) or not gateway_script.exists():
+        yield configured_url
+        return
+
+    port = _free_local_port()
+    local_url = f"http://127.0.0.1:{port}"
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "gateway:app",
+            "--app-dir",
+            str(_GATEWAY_DIR),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+            "--log-level",
+            "warning",
+        ],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 15.0
+        while time.monotonic() < deadline:
+            if proc.poll() is not None:
+                stderr = proc.stderr.read().strip() if proc.stderr else ""
+                raise RuntimeError(f"Local watermark gateway exited early: {stderr}")
+            if _gateway_healthy(local_url, timeout=1.0):
+                break
+            time.sleep(0.25)
+        else:
+            raise RuntimeError("Timed out waiting for local watermark gateway to start")
+        yield local_url
+    finally:
+        if proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        if proc.stderr:
+            proc.stderr.close()
+
+
+def remove_watermark_if_required(video) -> None:
     channel_name = video.channel_name.strip().lower()
 
     if channel_name not in WATERMARK_CHANNELS:
         print(f"Skipping watermark removal for: {video.channel_name}")
         return
 
-    gateway_url = os.getenv(
+    configured_url = os.getenv(
         "WATERMARK_GATEWAY_URL",
-        "http://localhost:8000"
+        "http://localhost:8000",
     ).rstrip("/")
 
     gateway_api_key = os.getenv("GATEWAY_API_KEY", "")
 
     print(f"Calling watermark gateway for: {video.channel_name}")
 
+    temp_path = video.file_path.with_name(
+        video.file_path.stem + ".processed" + video.file_path.suffix
+    )
     try:
-        with open(video.file_path, "rb") as file:
-            response = requests.post(
-                f"{gateway_url}/api/v1/remove-watermark",
-                files={
-                    "video": (
-                        video.file_path.name,
-                        file,
-                        "video/mp4"
-                    )
-                },
-                headers={
-                    "x-gateway-key": gateway_api_key
-                },
-                timeout=(30, 600)
+        with _ensure_gateway_url(configured_url) as gateway_url:
+            mime_type = (
+                "video/quicktime"
+                if video.file_path.suffix.lower() == ".mov"
+                else "video/mp4"
             )
+            form_data = {"source_url": video.source_url} if video.source_url else {}
+            with open(video.file_path, "rb") as file:
+                response = requests.post(
+                    f"{gateway_url}/api/v1/remove-watermark",
+                    files={
+                        "video": (
+                            video.file_path.name,
+                            file,
+                            mime_type,
+                        )
+                    },
+                    data=form_data,
+                    headers={
+                        "x-gateway-key": gateway_api_key,
+                    },
+                    timeout=(30, 600),
+                )
 
         response.raise_for_status()
 
-        removed = response.headers.get(
-            "X-Watermark-Removed", "false"
-        ).lower() == "true"
+        removed = response.headers.get("X-Watermark-Removed", "false").lower() == "true"
+        provider = response.headers.get("X-Provider", "unknown")
+        failures = response.headers.get("X-Watermark-Failures", "")
 
-        if removed:
-            temp_path = video.file_path.with_name(
-                video.file_path.stem
-                + ".processed"
-                + video.file_path.suffix
-            )
-
+        if removed and response.content:
             temp_path.write_bytes(response.content)
             os.replace(temp_path, video.file_path)
-
-            print(f"Watermark removed successfully: {video.file_path}")
+            print(f"Watermark removed successfully ({provider}): {video.file_path}")
         else:
-            print("Watermark removal unsuccessful. Keeping original video.")
+            detail = f" ({failures})" if failures else ""
+            print(f"Watermark removal unsuccessful{detail}. Keeping original video.")
 
     except Exception as exc:
+        temp_path.unlink(missing_ok=True)
         print(
             f"Watermark gateway failed: {exc}. "
             "Continuing with original video."
@@ -199,8 +289,8 @@ def main(argv: list[str] | None = None) -> int:
         for video in videos:
             print(f"Downloaded: {video.file_path} ({video.channel_name} / {video.platform})")
 
-             # Remove watermark only for the selected channels
-            remove_watermark_if_required(video)
+            # Remove watermark only for the selected channels (disabled for now)
+            # remove_watermark_if_required(video)
 
             metadata = generate_metadata(config, video, use_ai=not args.no_ai)
             print(f"Title ({metadata.model_used}): {metadata.title}")

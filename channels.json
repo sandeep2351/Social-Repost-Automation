@@ -78,7 +78,7 @@
       "platform": "youtube",
       "url": "https://www.youtube.com/@BlazingOwlTelugu/shorts",
       "niche": "stories",
-      "enabled": true
+      "enabled": false
     },
     {
       "name": "CV Telugu 23",
@@ -99,7 +99,7 @@
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
       "niche": "stories",
-      "enabled": true
+      "enabled": false
     },
     {
       "name": "aicreate148",

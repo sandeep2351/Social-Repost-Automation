@@ -1,4 +1,5 @@
 
+import json
 import os
 import io
 import time
@@ -6,14 +7,20 @@ import uuid
 import logging
 import requests
 
+from pathlib import Path
 from typing import Optional
 from urllib.parse import urljoin
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File, Form, Header
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response, JSONResponse
 
-load_dotenv()
+_REPO_ENV = Path(__file__).resolve().parents[1] / ".env"
+if _REPO_ENV.exists():
+    load_dotenv(dotenv_path=_REPO_ENV)
+else:
+    load_dotenv()
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("watermark-gateway")
@@ -28,11 +35,13 @@ app = FastAPI(
 # ============================================================
 
 CLEANVID_KEY = os.getenv("CLEANVID_API_KEY", "")
+CLEANVID_BASE_URL = os.getenv("CLEANVID_BASE_URL", "https://api.cleanvid.pro").rstrip("/")
 PIXMIND_KEY = os.getenv("PIXMIND_API_KEY", "")
+PIXMIND_ENGINE = os.getenv("PIXMIND_ENGINE", "base").strip() or "base"
 DEWATERMARK_KEY = os.getenv("DEWATERMARK_API_KEY", "")
 ERASE_KEY = os.getenv("ERASEWATERMARK_API_KEY", "")
 
-# Public URL of this gateway, required for PixMind.
+# Public URL of this gateway (optional; PixMind uses temporary presigned uploads directly).
 PUBLIC_BASE_URL = os.getenv("PUBLIC_BASE_URL", "").rstrip("/")
 
 # Optional authentication for your own gateway.
@@ -126,15 +135,21 @@ def poll_task(url, headers, success_states, failure_states):
             headers=headers
         )
 
-        status = str(data.get("status", "")).lower()
+        payload = (
+            data.get("data")
+            if isinstance(data.get("data"), dict) and "status" not in data
+            else data
+        )
+        status = str(payload.get("status", "")).lower()
 
         if status in success_states:
-            return data
+            return payload
 
         if status in failure_states:
-            raise ProviderError(
-                str(data.get("error") or data.get("message") or status)
-            )
+            err = payload.get("error") or payload.get("message") or data.get("msg") or status
+            if isinstance(err, dict):
+                err = err.get("message") or json.dumps(err)
+            raise ProviderError(str(err))
 
         time.sleep(POLL_INTERVAL)
 
@@ -155,13 +170,13 @@ def cleanvid_remove(video_bytes, filename, options):
 
     require_key(CLEANVID_KEY, "CleanVid")
 
-    base = "https://api.cleanvid.pro"
+    base = CLEANVID_BASE_URL
 
     headers = {
         "Authorization": f"Bearer {CLEANVID_KEY}"
     }
 
-    extension = filename.rsplit(".", 1)[-1].lower()
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     if extension not in ("mp4", "mov"):
         raise ProviderError("CleanVid supports MP4 and MOV")
@@ -299,7 +314,7 @@ def dewatermark_remove(video_bytes, filename, options):
         "POST",
         f"{base}/api/video/v1/tasks",
         headers=headers,
-        json={"task_id": task_id}
+        files={"task_id": (None, task_id)}
     )
 
     # Step 4: Poll task.
@@ -389,47 +404,106 @@ def erasewatermark_remove(video_bytes, filename, options):
 # PROVIDER 4: PIXMIND
 # ============================================================
 
+def _pixmind_upload_temp_media(base: str, headers: dict, video_bytes: bytes, filename: str) -> tuple[str, int]:
+    """Upload local video bytes to PixMind temporary R2 storage and return (file_url, upload_id)."""
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else "mp4"
+    content_type = "video/quicktime" if extension == "mov" else "video/mp4"
+
+    presign = request_json(
+        "POST",
+        f"{base}/files/presign",
+        headers=headers,
+        json={
+            "fileName": filename,
+            "contentType": content_type,
+            "fileSize": len(video_bytes),
+        },
+    )
+
+    if presign.get("code") != 1000:
+        raise ProviderError(presign.get("message", "PixMind presign failed"))
+
+    pdata = presign.get("data") or {}
+    upload_url = pdata.get("uploadUrl")
+    file_url = pdata.get("fileUrl")
+    upload_id = pdata.get("uploadId")
+    if not upload_url or not file_url:
+        raise ProviderError("PixMind presign response missing uploadUrl or fileUrl")
+
+    put_resp = HTTP.put(
+        upload_url,
+        data=video_bytes,
+        headers={"Content-Type": content_type},
+        timeout=(30, 180),
+    )
+    put_resp.raise_for_status()
+    return file_url, upload_id
+
+
 def pixmind_remove(video_bytes, filename, options):
 
     require_key(PIXMIND_KEY, "PixMind")
 
-    if not PUBLIC_BASE_URL:
-        raise ProviderError(
-            "PixMind skipped: PUBLIC_BASE_URL is not configured"
-        )
-
-    source_url = options.get("source_url")
-    rect = options.get("rect")
-
-    if not source_url or not rect:
-        raise ProviderError(
-            "PixMind requires public source_url and watermark rect"
-        )
-
     base = "https://aihub-admin.aimix.pro/api-platform/v1"
+    origin = "https://aihub-admin.aimix.pro"
 
-    headers = {
+    auth_headers = {
         "Authorization": f"Bearer {PIXMIND_KEY}",
-        "Idempotency-Key": str(uuid.uuid4())
     }
 
+    file_url, upload_id = _pixmind_upload_temp_media(
+        base,
+        auth_headers,
+        video_bytes,
+        filename,
+    )
+
+    rect = options.get("rect")
+    regions = options.get("regions")
+    if not rect and not regions:
+        raw_default_regions = os.getenv("PIXMIND_DEFAULT_REGIONS", "").strip()
+        if raw_default_regions:
+            try:
+                parsed = json.loads(raw_default_regions)
+                if isinstance(parsed, list) and parsed:
+                    regions = parsed
+            except json.JSONDecodeError as exc:
+                raise ProviderError(f"Invalid PIXMIND_DEFAULT_REGIONS JSON: {exc}") from exc
+
+    engine = options.get("pixmind_engine", PIXMIND_ENGINE)
     payload = {
-        "videoUrl": source_url,
-        "engine": options.get("pixmind_engine", "base"),
+        "videoUrl": file_url,
+        "engine": engine,
         "method": "inpaint",
-        "region": {
+    }
+    if upload_id is not None:
+        payload["temporaryUploadIds"] = [upload_id]
+
+    if rect:
+        endpoint = f"{base}/video/remove-watermark"
+        payload["region"] = {
             "x1": rect["x"],
             "y1": rect["y"],
             "x2": rect["x"] + rect["w"],
-            "y2": rect["y"] + rect["h"]
+            "y2": rect["y"] + rect["h"],
         }
+    elif regions:
+        endpoint = f"{base}/video/remove-watermark"
+        payload["regions"] = regions
+    else:
+        # Automatic burned-in text/watermark detection when no rectangle is supplied.
+        endpoint = f"{base}/video/remove-subtitles"
+
+    task_headers = {
+        **auth_headers,
+        "Idempotency-Key": str(uuid.uuid4()),
     }
 
     created = request_json(
         "POST",
-        f"{base}/video/remove-watermark",
-        headers=headers,
-        json=payload
+        endpoint,
+        headers=task_headers,
+        json=payload,
     )
 
     if created.get("code") != 1000:
@@ -438,21 +512,16 @@ def pixmind_remove(video_bytes, filename, options):
         )
 
     data = created["data"]
-
     task_id = data["taskId"]
-
-    status_url = data.get("statusUrl")
-
-    if not status_url:
-        status_url = (
-            f"{base}/video/cleanup/tasks/{task_id}"
-        )
+    status_url = data.get("statusUrl") or f"{base}/video/cleanup/tasks/{task_id}"
+    if status_url.startswith("/"):
+        status_url = urljoin(origin, status_url)
 
     result = poll_task(
         status_url,
-        headers,
+        auth_headers,
         {"ready"},
-        {"failed"}
+        {"failed"},
     )
 
     output_url = result.get("videoUrl")
@@ -545,11 +614,12 @@ async def remove_watermark(
     # Optional public URL for PixMind.
     source_url: Optional[str] = Form(None),
 
-    # Optional watermark rectangle.
+    # Optional watermark rectangle or normalized timed regions JSON.
     x: Optional[int] = Form(None),
     y: Optional[int] = Form(None),
     w: Optional[int] = Form(None),
     h: Optional[int] = Form(None),
+    regions: Optional[str] = Form(None),
 
     # Optional authentication for your gateway.
     x_gateway_key: Optional[str] = Header(None)
@@ -566,7 +636,7 @@ async def remove_watermark(
 
     filename = video.filename or "input.mp4"
 
-    extension = filename.rsplit(".", 1)[-1].lower()
+    extension = filename.rsplit(".", 1)[-1].lower() if "." in filename else ""
 
     if extension not in ("mp4", "mov"):
         return JSONResponse(
@@ -608,12 +678,28 @@ async def remove_watermark(
             "h": h
         }
 
+    if regions:
+        try:
+            parsed_regions = json.loads(regions)
+        except json.JSONDecodeError:
+            return JSONResponse(
+                status_code=400,
+                content={"error": "Invalid regions JSON"}
+            )
+        if not isinstance(parsed_regions, list):
+            return JSONResponse(
+                status_code=400,
+                content={"error": "regions must be a JSON array"}
+            )
+        options["regions"] = parsed_regions
+
     # Run fallback.
 
-    result = process_with_fallback(
+    result = await run_in_threadpool(
+        process_with_fallback,
         original,
         filename,
-        options
+        options,
     )
 
     # Return MP4/MOV bytes.
@@ -625,6 +711,20 @@ async def remove_watermark(
         else f"original_{filename}"
     )
 
+    failure_summary = "; ".join(
+        f"{item['provider']}: {' '.join(str(item['reason']).split())[:120]}"
+        for item in result["failures"]
+    )[:600]
+
+    headers = {
+        "Content-Disposition": f'attachment; filename="{output_filename}"',
+        "X-Watermark-Removed": str(result["removed"]).lower(),
+        "X-Provider": result["provider"] or "original",
+        "X-Fallback": str(not result["removed"]).lower(),
+    }
+    if failure_summary:
+        headers["X-Watermark-Failures"] = failure_summary
+
     return Response(
         content=result["video"],
         media_type=(
@@ -632,19 +732,7 @@ async def remove_watermark(
             if extension == "mov"
             else "video/mp4"
         ),
-        headers={
-            "Content-Disposition":
-                f'attachment; filename="{output_filename}"',
-
-            "X-Watermark-Removed":
-                str(result["removed"]).lower(),
-
-            "X-Provider":
-                result["provider"] or "original",
-
-            "X-Fallback":
-                str(not result["removed"]).lower()
-        }
+        headers=headers,
     )
 
 
