@@ -60,6 +60,13 @@
       "enabled": true
     },
     {
+      "name": "Stories Of Kanth",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@StoriesOfKanth/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
