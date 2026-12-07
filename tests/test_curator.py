@@ -572,6 +572,107 @@ class CuratorTests(unittest.TestCase):
                 {"youtube": {"player_client": ["android_vr"]}},
             )
 
+    def test_wireguard_config_parsing_and_dns_strip(self) -> None:
+        from curator.vpn import load_wg_configs, parse_wg_configs, prepare_wg_conf
+
+        conf_a = "[Interface]\nPrivateKey = A\nDNS = 1.1.1.1, 8.8.8.8\n[Peer]\nPublicKey = P1\n"
+        conf_b = "[Interface]\nPrivateKey = B\n[Peer]\nPublicKey = P2\n"
+
+        parsed_sep = parse_wg_configs(f"{conf_a}\n---\n{conf_b}")
+        self.assertEqual(len(parsed_sep), 2)
+
+        parsed_json = parse_wg_configs(json.dumps({"us": conf_a, "nl": conf_b}))
+        self.assertEqual([c.name for c in parsed_json], ["us", "nl"])
+
+        stripped, dns_ips = prepare_wg_conf(conf_a, has_resolvconf=False)
+        self.assertEqual(dns_ips, ["1.1.1.1", "8.8.8.8"])
+        self.assertNotIn("DNS =", stripped)
+
+        kept, _ = prepare_wg_conf(conf_a, has_resolvconf=True)
+        self.assertIn("DNS = 1.1.1.1, 8.8.8.8", kept)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            wg_dir = Path(tmp)
+            (wg_dir / "01_de.conf").write_text(conf_b, encoding="utf-8")
+            loaded = load_wg_configs(configs_dir=wg_dir)
+            self.assertEqual([c.name for c in loaded], ["01_de"])
+
+    def test_pick_and_download_rotates_wireguard_on_bot_error(self) -> None:
+        from unittest.mock import patch
+        from curator.sources import pick_and_download
+        from curator.vpn import WireGuardConfig
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = Config()
+            cfg.channels_path = tmp_dir / "channels.json"
+            cfg.channels_path.write_text(
+                json.dumps(
+                    {
+                        "selection": {"platform_weights": {"youtube": 14, "instagram": 6}},
+                        "channels": [
+                            {
+                                "name": "Demo YT",
+                                "platform": "youtube",
+                                "url": "https://www.youtube.com/@DemoYT/shorts",
+                                "enabled": True,
+                            }
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            cfg.wg_configs = [
+                WireGuardConfig("wg-us", "[Interface]\nPrivateKey=A\n[Peer]\nPublicKey=P1\n"),
+                WireGuardConfig("wg-nl", "[Interface]\nPrivateKey=B\n[Peer]\nPublicKey=P2\n"),
+            ]
+
+            ch = ChannelSource("Demo YT", "youtube", "https://www.youtube.com/@DemoYT/shorts")
+            cand = CandidateVideo("youtube", "vid12345678", "https://youtu.be/vid12345678", "Clip", "", "Demo YT", 15.0, ch)
+            dl_video = DownloadedVideo(
+                platform="youtube",
+                video_id="vid12345678",
+                source_url="https://youtu.be/vid12345678",
+                channel_name="Demo YT",
+                channel_url=ch.url,
+                niche="",
+                original_title="Clip",
+                original_description="",
+                uploader="Demo YT",
+                duration=15.0,
+                file_path=tmp_dir / "out.mp4",
+            )
+
+            wg_calls: list[tuple[str, str]] = []
+
+            def fake_wg_quick(self_rot, action, conf_path):
+                wg_calls.append((action, self_rot._active_name or conf_path.name))
+                return subprocess.CompletedProcess(["wg-quick"], 0, "", "")
+
+            dl_attempts = 0
+
+            def fake_download_series(*_args, **_kwargs):
+                nonlocal dl_attempts
+                dl_attempts += 1
+                if dl_attempts == 1:
+                    raise RuntimeError("ERROR: [youtube] vid12345678: Sign in to confirm you’re not a bot.")
+                return [dl_video], False
+
+            with (
+                patch("curator.vpn.shutil.which", return_value="/usr/bin/wg-quick"),
+                patch("curator.vpn.WireGuardRotator._run_wg_quick", fake_wg_quick),
+                patch("curator.vpn.WireGuardRotator._check_connectivity", return_value=True),
+                patch("curator.sources.fetch_channel_candidates", return_value=[cand]),
+                patch("curator.sources._download_series", side_effect=fake_download_series),
+            ):
+                result = pick_and_download(cfg, set(), platform_filter="youtube")
+
+            self.assertEqual(len(result), 1)
+            self.assertEqual(dl_attempts, 2)
+            actions = [a for a, _ in wg_calls]
+            # up (wg-us), down (wg-us), up (wg-nl), down (wg-nl on exit)
+            self.assertEqual(actions, ["up", "down", "up", "down"])
+
 
 if __name__ == "__main__":
     unittest.main()

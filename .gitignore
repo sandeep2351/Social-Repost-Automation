@@ -10,6 +10,8 @@ secrets/
 cookies/
 cookies.txt
 *.cookies.txt
+wg_configs/
+*.conf
 
 # Generated media & logs
 output/

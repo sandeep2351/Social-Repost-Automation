@@ -17,6 +17,7 @@ from urllib.parse import urlparse, urlunparse
 import yt_dlp
 
 from .config import Config
+from .vpn import WireGuardRotator
 
 
 @dataclass
@@ -1107,53 +1108,68 @@ def pick_and_download(
     errors: list[str] = []
     youtube_bot_blocked = False
     socialcrawl_yt_attempted = False
-    for channel in order:
-        if channel.platform == "youtube" and youtube_bot_blocked:
-            continue
-        print(f"Checking channel: {channel.name} ({channel.platform}) -> {channel.url}")
-        try:
-            candidates = fetch_channel_candidates(
-                config, channel, pool_size=pool_size, max_duration=max_duration
-            )
-        except Exception as exc:
-            errors.append(f"{channel.name}: {exc}")
-            continue
-
-        unposted = [c for c in candidates if f"{c.platform}:{c.video_id}" not in posted_keys]
-        if not unposted:
-            errors.append(f"{channel.name}: no unposted videos found in top {pool_size}")
-            continue
-
-        rand.shuffle(unposted)
-        for pick in unposted[:2]:
-            parts = group_video_parts(candidates, pick, posted_keys)
-            if len(parts) > 1:
-                print(
-                    f"Detected {len(parts)}-part series for '{pick.title}': "
-                    + ", ".join(p.video_id for p in parts)
-                )
-            else:
-                print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
-            try:
-                videos, socialcrawl_yt_attempted = _download_series(
-                    config,
-                    parts,
-                    combine_parts=combine_parts,
-                    socialcrawl_yt_attempted=socialcrawl_yt_attempted,
-                )
-                return videos
-            except Exception as exc:
-                msg = str(exc)
-                errors.append(f"{channel.name} ({pick.video_id}): {msg}")
-                if (
-                    channel.platform == "youtube"
-                    and "confirm you" in msg.lower()
-                    and "bot" in msg.lower()
-                ):
-                    youtube_bot_blocked = True
-                    print("YouTube blocked on this IP; skipping remaining YouTube channels.")
-                    break
+    with WireGuardRotator(config.wg_configs) as vpn:
+        for channel in order:
+            if channel.platform == "youtube" and youtube_bot_blocked:
                 continue
+            if channel.platform == "youtube" and vpn.has_configs and not vpn.is_connected:
+                if not vpn.ensure_connected():
+                    errors.append("WireGuard VPN: no working profile available")
+            print(f"Checking channel: {channel.name} ({channel.platform}) -> {channel.url}")
+            try:
+                candidates = fetch_channel_candidates(
+                    config, channel, pool_size=pool_size, max_duration=max_duration
+                )
+            except Exception as exc:
+                if channel.platform == "youtube" and _is_youtube_bot_error(exc) and vpn.rotate():
+                    try:
+                        candidates = fetch_channel_candidates(
+                            config, channel, pool_size=pool_size, max_duration=max_duration
+                        )
+                    except Exception as retry_exc:
+                        errors.append(f"{channel.name}: {retry_exc}")
+                        continue
+                else:
+                    errors.append(f"{channel.name}: {exc}")
+                    continue
+
+            unposted = [c for c in candidates if f"{c.platform}:{c.video_id}" not in posted_keys]
+            if not unposted:
+                errors.append(f"{channel.name}: no unposted videos found in top {pool_size}")
+                continue
+
+            rand.shuffle(unposted)
+            for pick in unposted[:2]:
+                parts = group_video_parts(candidates, pick, posted_keys)
+                if len(parts) > 1:
+                    print(
+                        f"Detected {len(parts)}-part series for '{pick.title}': "
+                        + ", ".join(p.video_id for p in parts)
+                    )
+                else:
+                    print(f"Picked video: {pick.title or pick.video_id} ({pick.url})")
+                while True:
+                    try:
+                        videos, socialcrawl_yt_attempted = _download_series(
+                            config,
+                            parts,
+                            combine_parts=combine_parts,
+                            socialcrawl_yt_attempted=socialcrawl_yt_attempted,
+                        )
+                        return videos
+                    except Exception as exc:
+                        msg = str(exc)
+                        errors.append(f"{channel.name} ({pick.video_id}): {msg}")
+                        if channel.platform == "youtube" and _is_youtube_bot_error(exc):
+                            if vpn.has_configs and vpn.rotate():
+                                print("YouTube blocked current VPN IP; retrying download on next WireGuard profile...")
+                                continue
+                            youtube_bot_blocked = True
+                            print("YouTube blocked on this IP; skipping remaining YouTube channels.")
+                            break
+                        break
+                if youtube_bot_blocked:
+                    break
 
     if youtube_bot_blocked:
         if config.yt_cookies_file and config.yt_cookies_file.exists():

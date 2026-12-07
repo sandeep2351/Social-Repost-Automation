@@ -3,6 +3,8 @@
 import os
 from pathlib import Path
 
+from .vpn import load_wg_configs
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 ENV_PATH = PROJECT_ROOT / ".env"
 
@@ -115,6 +117,14 @@ class Config:
         self.yt_cookies_file = _resolve_path(yt_cookies) if yt_cookies else None
         self.yt_cookies_browser = os.environ.get("YT_COOKIES_BROWSER", "").strip()
         self.yt_proxy = os.environ.get("YT_PROXY", "").strip()
+        wg_file = os.environ.get("WG_CONFIGS_FILE", "").strip()
+        self.wg_configs_file = _resolve_path(wg_file) if wg_file else None
+        self.wg_configs_dir = PROJECT_ROOT / "wg_configs"
+        self.wg_configs = load_wg_configs(
+            raw_env=os.environ.get("WG_CONFIGS", ""),
+            configs_file=self.wg_configs_file,
+            configs_dir=self.wg_configs_dir,
+        )
 
         self.channels_path = PROJECT_ROOT / "channels.json"
         self.state_dir = PROJECT_ROOT / "state"

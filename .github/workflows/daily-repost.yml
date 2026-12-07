@@ -45,10 +45,10 @@ jobs:
         with:
           deno-version: v2.x
 
-      - name: Install ffmpeg, fonts, and Python dependencies
+      - name: Install ffmpeg, fonts, WireGuard, and Python dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-dejavu-core wireguard-tools
           python -m venv .venv
           .venv/bin/pip install --upgrade pip
           .venv/bin/pip install -r requirements.txt
@@ -65,6 +65,7 @@ jobs:
           IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
           YT_PROXY: ${{ secrets.YT_PROXY }}
+          WG_CONFIGS: ${{ secrets.WG_CONFIGS }}
           WATERMARK_GATEWAY_URL: ${{ secrets.WATERMARK_GATEWAY_URL }}
           GATEWAY_API_KEY: ${{ secrets.GATEWAY_API_KEY }}
           CLEANVID_API_KEY: ${{ secrets.CLEANVID_API_KEY }}
@@ -130,6 +131,14 @@ jobs:
               lines.append(f"YT_COOKIES_FILE={yt_path}")
           if os.environ.get("YT_PROXY", "").strip():
               lines.append(f"YT_PROXY={os.environ['YT_PROXY'].strip()}")
+          wg_configs_raw = os.environ.get("WG_CONFIGS", "").strip()
+          if wg_configs_raw:
+              wg_dir = Path("wg_configs")
+              wg_dir.mkdir(parents=True, exist_ok=True)
+              wg_bundle = wg_dir / "bundle.txt"
+              wg_bundle.write_text(wg_configs_raw, encoding="utf-8")
+              wg_bundle.chmod(0o600)
+              lines.append(f"WG_CONFIGS_FILE={wg_bundle}")
           for key in (
               "WATERMARK_GATEWAY_URL",
               "GATEWAY_API_KEY",
@@ -162,6 +171,13 @@ jobs:
             args+=(--platform "$PLATFORM")
           fi
           .venv/bin/python -m curator.run "${args[@]}"
+
+      - name: Clean up WireGuard interface
+        if: always()
+        run: |
+          if ip link show wgcurator >/dev/null 2>&1; then
+            sudo -n ip link delete wgcurator || true
+          fi
 
       - name: Save posted history so videos are never duplicated
         if: ${{ inputs.dry_run != 'true' }}

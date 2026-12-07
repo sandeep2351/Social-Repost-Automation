@@ -21,8 +21,15 @@ from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
 from .publish import ensure_folder, upload_drive, upload_youtube
 from .schedule import install as install_schedule, remove as remove_schedule
-from .sources import download_video_url, load_channels, pick_and_download
+from .sources import (
+    _is_youtube_bot_error,
+    download_video_url,
+    infer_platform,
+    load_channels,
+    pick_and_download,
+)
 from .thumbnail import render_thumbnail
+from .vpn import WireGuardRotator
 
 
 
@@ -189,6 +196,7 @@ def _run_check(config: Config) -> int:
     print(f"- ffprobe: {shutil.which('ffprobe') or 'MISSING'}")
     print(f"- Bedrock token: {'configured' if config.bedrock_token else 'MISSING (will use fallback text)'}")
     print(f"- SocialCrawl API key: {'configured' if config.socialcrawl_api_key else 'not set (Instagram uses yt-dlp/cookies fallback)'}")
+    print(f"- WireGuard VPN profiles: {len(config.wg_configs)}")
     print(f"- Google client secret: {config.client_secret} ({'exists' if config.client_secret.exists() else 'MISSING'})")
     print(f"- YouTube token: {config.youtube_token} ({'exists' if config.youtube_token.exists() else 'MISSING'})")
     print(f"- Drive token: {config.drive_token} ({'exists' if config.drive_token.exists() else 'MISSING'})")
@@ -277,7 +285,19 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\n=== Upload {run_idx + 1} of {run_count} ===")
 
         if args.url:
-            videos = [download_video_url(config, args.url)]
+            if infer_platform(args.url) == "youtube" and config.wg_configs:
+                with WireGuardRotator(config.wg_configs) as vpn:
+                    vpn.ensure_connected()
+                    while True:
+                        try:
+                            videos = [download_video_url(config, args.url)]
+                            break
+                        except Exception as exc:
+                            if _is_youtube_bot_error(exc) and vpn.rotate():
+                                continue
+                            raise
+            else:
+                videos = [download_video_url(config, args.url)]
         else:
             videos = pick_and_download(
                 config,

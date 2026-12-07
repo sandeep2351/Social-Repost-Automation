@@ -90,4 +90,4 @@ Add these repository **Secrets** in GitHub (**Settings → Secrets and variables
 | `IG_COOKIES_TXT` | Optional | Netscape `cookies.txt` for Instagram (only needed if not using `SOCIALCRAWL_API_KEY`) |
 | `YT_COOKIES_TXT` | Recommended | Netscape `cookies.txt` for YouTube exported from an Incognito/dedicated session |
 | `YT_PROXY` | Optional | HTTP/SOCKS5 proxy URL (`http://...` or `socks5://...`) for `yt-dlp` on GitHub runners |
-| `YT_COOKIES_TXT` | Optional | Netscape `cookies.txt` for YouTube if GitHub runner IPs hit bot checks |
+| `WG_CONFIGS` | Optional | Multiple WireGuard `.conf` profiles (JSON or `---`-separated) for automatic VPN IP rotation when YouTube blocks an IP |
