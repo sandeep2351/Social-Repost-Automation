@@ -632,6 +632,26 @@ def _download_youtube_socialcrawl(
     )
 
 
+def _is_youtube_bot_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "confirm you" in msg and "bot" in msg
+
+
+def _extract_ydl_video(opts: dict, url: str) -> tuple[dict, Path]:
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=True)
+        if not info:
+            raise RuntimeError(f"yt-dlp returned no metadata for {url}")
+        if info.get("entries"):
+            info = next((e for e in info["entries"] if e), None)
+            if not info:
+                raise RuntimeError(f"No downloadable entry found in {url}")
+        prepared = Path(ydl.prepare_filename(info))
+        mp4_path = prepared.with_suffix(".mp4")
+        final_path = mp4_path if mp4_path.exists() else prepared
+    return info, final_path
+
+
 def download_video_url(
     config: Config,
     url: str,
@@ -660,17 +680,35 @@ def download_video_url(
         }
     )
 
-    with yt_dlp.YoutubeDL(opts) as ydl:
-        info = ydl.extract_info(url, download=True)
-        if not info:
-            raise RuntimeError(f"yt-dlp returned no metadata for {url}")
-        if info.get("entries"):
-            info = next((e for e in info["entries"] if e), None)
-            if not info:
-                raise RuntimeError(f"No downloadable entry found in {url}")
-        prepared = Path(ydl.prepare_filename(info))
-        mp4_path = prepared.with_suffix(".mp4")
-        final_path = mp4_path if mp4_path.exists() else prepared
+    try:
+        info, final_path = _extract_ydl_video(opts, url)
+    except Exception as primary_exc:
+        if resolved_platform != "youtube" or not _is_youtube_bot_error(primary_exc):
+            raise
+
+        fallback_attempts: list[dict] = []
+        for clients in (["android_vr"], ["android_sdkless"]):
+            attempt = dict(opts)
+            attempt.pop("cookiefile", None)
+            attempt.pop("cookiesfrombrowser", None)
+            attempt["extractor_args"] = {"youtube": {"player_client": clients}}
+            fallback_attempts.append(attempt)
+        if "cookiefile" in opts or "cookiesfrombrowser" in opts:
+            no_cookie_attempt = dict(opts)
+            no_cookie_attempt.pop("cookiefile", None)
+            no_cookie_attempt.pop("cookiesfrombrowser", None)
+            fallback_attempts.append(no_cookie_attempt)
+
+        info = None
+        final_path = Path()
+        for attempt_opts in fallback_attempts:
+            try:
+                info, final_path = _extract_ydl_video(attempt_opts, url)
+                break
+            except Exception:
+                continue
+        if info is None:
+            raise primary_exc
 
     if not final_path.exists() or final_path.stat().st_size == 0:
         raise FileNotFoundError(f"Downloaded video file missing or empty: {final_path}")
@@ -1117,7 +1155,14 @@ def pick_and_download(
                     break
                 continue
 
-    if youtube_bot_blocked and not (config.yt_cookies_file and config.yt_cookies_file.exists()):
+    if youtube_bot_blocked:
+        if config.yt_cookies_file and config.yt_cookies_file.exists():
+            raise RuntimeError(
+                "YouTube blocked downloads on this server IP ('Sign in to confirm you're not a bot'), "
+                "which usually means the YT_COOKIES_TXT secret has expired or been rotated by YouTube. "
+                "Re-export fresh cookies from an Incognito Chrome window to YT_COOKIES_TXT (or run with platform=any so Instagram can run, or set YT_PROXY). "
+                f"Details: {'; '.join(errors)}"
+            )
         raise RuntimeError(
             "YouTube blocked downloads from this server IP ('Sign in to confirm you're not a bot'). "
             "Add YT_COOKIES_TXT to GitHub Secrets (or run locally on your Mac / use platform=any so Instagram channels can run). "

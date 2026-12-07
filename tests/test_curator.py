@@ -534,6 +534,44 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual(wm_call[2]["json"]["temporaryUploadIds"], [77])
             self.assertIn("regions", wm_call[2]["json"])
 
+    def test_download_video_url_retries_android_vr_on_bot_error(self) -> None:
+        from unittest.mock import patch
+        from curator.sources import download_video_url
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            out_mp4 = tmp_dir / "youtube_abc12345678.mp4"
+            out_mp4.write_bytes(b"mp4-data")
+            cfg = Config()
+            cfg.output_dir = tmp_dir
+            seen_opts: list[dict] = []
+
+            def fake_extract(opts, url):
+                seen_opts.append(opts)
+                if len(seen_opts) == 1:
+                    raise RuntimeError("ERROR: [youtube] abc12345678: Sign in to confirm you’re not a bot.")
+                return (
+                    {
+                        "id": "abc12345678",
+                        "title": "Recovered Video",
+                        "description": "Test",
+                        "uploader": "Demo",
+                        "webpage_url": url,
+                        "duration": 15,
+                    },
+                    out_mp4,
+                )
+
+            with patch("curator.sources._extract_ydl_video", side_effect=fake_extract):
+                dl = download_video_url(cfg, "https://www.youtube.com/shorts/abc12345678")
+
+            self.assertEqual(dl.video_id, "abc12345678")
+            self.assertEqual(len(seen_opts), 2)
+            self.assertEqual(
+                seen_opts[1].get("extractor_args"),
+                {"youtube": {"player_client": ["android_vr"]}},
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
