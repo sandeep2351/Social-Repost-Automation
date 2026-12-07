@@ -600,7 +600,7 @@ class CuratorTests(unittest.TestCase):
     def test_pick_and_download_rotates_wireguard_on_bot_error(self) -> None:
         from unittest.mock import patch
         from curator.sources import pick_and_download
-        from curator.vpn import WireGuardConfig
+        from curator.vpn import WireGuardConfig, WireGuardRotator
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_dir = Path(tmp)
@@ -645,8 +645,8 @@ class CuratorTests(unittest.TestCase):
 
             wg_calls: list[tuple[str, str]] = []
 
-            def fake_wg_quick(self_rot, action, conf_path):
-                wg_calls.append((action, self_rot._active_name or conf_path.name))
+            def fake_wg_quick(self_rot, action, target):
+                wg_calls.append((action, self_rot._active_name or Path(target).name))
                 return subprocess.CompletedProcess(["wg-quick"], 0, "", "")
 
             dl_attempts = 0
@@ -658,8 +658,14 @@ class CuratorTests(unittest.TestCase):
                     raise RuntimeError("ERROR: [youtube] vid12345678: Sign in to confirm you’re not a bot.")
                 return [dl_video], False
 
+            def fake_stage_conf(self_rot, _text):
+                p = tmp_dir / "wgcurator.conf"
+                self_rot._active_conf_path = p
+                return str(p)
+
             with (
                 patch("curator.vpn.shutil.which", return_value="/usr/bin/wg-quick"),
+                patch("curator.vpn.WireGuardRotator._stage_conf", fake_stage_conf),
                 patch("curator.vpn.WireGuardRotator._run_wg_quick", fake_wg_quick),
                 patch("curator.vpn.WireGuardRotator._check_connectivity", return_value=True),
                 patch("curator.sources.fetch_channel_candidates", return_value=[cand]),

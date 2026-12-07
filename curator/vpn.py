@@ -91,18 +91,41 @@ def load_wg_configs(
     return configs
 
 
-def prepare_wg_conf(raw_text: str, *, has_resolvconf: bool) -> tuple[str, list[str]]:
-    """Normalize a WireGuard .conf and strip DNS lines when resolvconf is absent."""
+def _ipv6_disabled() -> bool:
+    flag = Path("/proc/sys/net/ipv6/conf/all/disable_ipv6")
+    if not flag.exists():
+        return False
+    try:
+        return flag.read_text(encoding="utf-8").strip() == "1"
+    except OSError:
+        return False
+
+
+def prepare_wg_conf(
+    raw_text: str,
+    *,
+    has_resolvconf: bool,
+    ipv4_only: bool = False,
+) -> tuple[str, list[str]]:
+    """Normalize a WireGuard .conf and strip DNS lines (and IPv6 if disabled) when needed."""
     dns_ips: list[str] = []
     out_lines: list[str] = []
     for raw_line in raw_text.replace("\r\n", "\n").splitlines():
-        match = re.match(r"^\s*DNS\s*=\s*(.+)$", raw_line, flags=re.IGNORECASE)
-        if match:
-            for token in match.group(1).split(","):
+        dns_match = re.match(r"^\s*DNS\s*=\s*(.+)$", raw_line, flags=re.IGNORECASE)
+        if dns_match:
+            for token in dns_match.group(1).split(","):
                 ip = token.strip()
-                if ip:
+                if ip and (not ipv4_only or ":" not in ip):
                     dns_ips.append(ip)
             if not has_resolvconf:
+                continue
+        if ipv4_only:
+            kv_match = re.match(r"^\s*(Address|AllowedIPs)\s*=\s*(.+)$", raw_line, flags=re.IGNORECASE)
+            if kv_match:
+                key_name = kv_match.group(1)
+                v4_vals = [v.strip() for v in kv_match.group(2).split(",") if v.strip() and ":" not in v]
+                if v4_vals:
+                    out_lines.append(f"{key_name} = {', '.join(v4_vals)}")
                 continue
         out_lines.append(raw_line)
     return "\n".join(out_lines).rstrip() + "\n", dns_ips
@@ -153,15 +176,53 @@ class WireGuardRotator:
             return []
         return ["sudo", "-n"]
 
-    def _run_wg_quick(self, action: str, conf_path: Path) -> subprocess.CompletedProcess[str]:
-        cmd = [*self._cmd_prefix(), "wg-quick", action, str(conf_path)]
+    def _run_wg_quick(self, action: str, target: str) -> subprocess.CompletedProcess[str]:
+        cmd = [*self._cmd_prefix(), "wg-quick", action, target]
         return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
     def _apply_systemd_dns(self, dns_ips: list[str]) -> None:
         if not dns_ips or not shutil.which("resolvectl"):
             return
-        cmd = [*self._cmd_prefix(), "resolvectl", "dns", self._interface, *dns_ips]
-        subprocess.run(cmd, capture_output=True, text=True, check=False)
+        prefix = self._cmd_prefix()
+        subprocess.run(
+            [*prefix, "resolvectl", "dns", self._interface, *dns_ips],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        subprocess.run(
+            [*prefix, "resolvectl", "domain", self._interface, "~."],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _stage_conf(self, prepared_text: str) -> str:
+        """Write config to /etc/wireguard/<iface>.conf as root (0600) when possible."""
+        prefix = self._cmd_prefix()
+        etc_conf = Path(f"/etc/wireguard/{self._interface}.conf")
+        if not prefix or subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
+            subprocess.run([*prefix, "mkdir", "-p", "/etc/wireguard"], capture_output=True, check=False)
+            subprocess.run([*prefix, "chmod", "700", "/etc/wireguard"], capture_output=True, check=False)
+            write_proc = subprocess.run(
+                [*prefix, "tee", str(etc_conf)],
+                input=prepared_text,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if write_proc.returncode == 0:
+                subprocess.run([*prefix, "chmod", "600", str(etc_conf)], capture_output=True, check=False)
+                self._active_conf_path = etc_conf
+                return str(etc_conf)
+
+        self._temp_dir = tempfile.TemporaryDirectory(prefix="wg_curator_")
+        Path(self._temp_dir.name).chmod(0o700)
+        conf_path = Path(self._temp_dir.name) / f"{self._interface}.conf"
+        conf_path.write_text(prepared_text, encoding="utf-8")
+        conf_path.chmod(0o600)
+        self._active_conf_path = conf_path
+        return str(conf_path)
 
     def _check_connectivity(self) -> bool:
         req = urllib.request.Request(
@@ -176,12 +237,19 @@ class WireGuardRotator:
 
     def disconnect(self) -> None:
         """Tear down the active WireGuard interface if one is up."""
-        if self._active_conf_path and self._active_conf_path.exists():
-            proc = self._run_wg_quick("down", self._active_conf_path)
+        if self._active_conf_path:
+            target = str(self._active_conf_path)
+            proc = self._run_wg_quick("down", target)
             if proc.returncode == 0:
                 print(f"Disconnected WireGuard VPN ({self._active_name}).")
             else:
                 print(f"Warning: wg-quick down failed for {self._active_name}: {proc.stderr.strip()}")
+            if str(self._active_conf_path).startswith("/etc/wireguard/"):
+                subprocess.run(
+                    [*self._cmd_prefix(), "rm", "-f", str(self._active_conf_path)],
+                    capture_output=True,
+                    check=False,
+                )
         self._active_conf_path = None
         self._active_name = ""
         if self._temp_dir is not None:
@@ -194,24 +262,30 @@ class WireGuardRotator:
             return False
 
         self.disconnect()
-        self._temp_dir = tempfile.TemporaryDirectory(prefix="wg_curator_")
-        Path(self._temp_dir.name).chmod(0o700)
-        conf_path = Path(self._temp_dir.name) / f"{self._interface}.conf"
-
         has_resolvconf = shutil.which("resolvconf") is not None
-        prepared_text, dns_ips = prepare_wg_conf(cfg.text, has_resolvconf=has_resolvconf)
-        conf_path.write_text(prepared_text, encoding="utf-8")
-        conf_path.chmod(0o600)
+        prepared_text, dns_ips = prepare_wg_conf(
+            cfg.text,
+            has_resolvconf=has_resolvconf,
+            ipv4_only=_ipv6_disabled(),
+        )
+        target = self._stage_conf(prepared_text)
 
-        proc = self._run_wg_quick("up", conf_path)
+        proc = self._run_wg_quick("up", target)
         if proc.returncode != 0:
             err = (proc.stderr or proc.stdout).strip()
             print(f"WireGuard profile '{cfg.name}' failed to start: {err}")
-            self._temp_dir.cleanup()
-            self._temp_dir = None
+            if str(target).startswith("/etc/wireguard/"):
+                subprocess.run(
+                    [*self._cmd_prefix(), "rm", "-f", target],
+                    capture_output=True,
+                    check=False,
+                )
+            self._active_conf_path = None
+            if self._temp_dir is not None:
+                self._temp_dir.cleanup()
+                self._temp_dir = None
             return False
 
-        self._active_conf_path = conf_path
         self._active_name = cfg.name
         if not has_resolvconf:
             self._apply_systemd_dns(dns_ips)
