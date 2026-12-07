@@ -638,6 +638,11 @@ def _is_youtube_bot_error(exc: Exception) -> bool:
     return "confirm you" in msg and "bot" in msg
 
 
+def _should_retry_youtube_download(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return _is_youtube_bot_error(exc) or "content isn't available" in msg or "content isn\u2019t available" in msg
+
+
 def _extract_ydl_video(opts: dict, url: str) -> tuple[dict, Path]:
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
@@ -684,7 +689,7 @@ def download_video_url(
     try:
         info, final_path = _extract_ydl_video(opts, url)
     except Exception as primary_exc:
-        if resolved_platform != "youtube" or not _is_youtube_bot_error(primary_exc):
+        if resolved_platform != "youtube" or not _should_retry_youtube_download(primary_exc):
             raise
 
         fallback_attempts: list[dict] = []

@@ -96,9 +96,23 @@ def _ipv6_disabled() -> bool:
     if not flag.exists():
         return False
     try:
-        return flag.read_text(encoding="utf-8").strip() == "1"
+        if flag.read_text(encoding="utf-8").strip() == "1":
+            return True
     except OSError:
         return False
+    # Also treat hosts with no global IPv6 route (like GitHub Actions Azure VMs) as IPv4-only.
+    routes = Path("/proc/net/ipv6_route")
+    if routes.exists():
+        try:
+            for line in routes.read_text(encoding="utf-8").splitlines():
+                parts = line.split()
+                # Default IPv6 route (dest=0000... prefix=00) on a non-lo interface
+                if len(parts) >= 10 and parts[0] == "0" * 32 and parts[1] == "00" and parts[9] != "lo":
+                    return False
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def prepare_wg_conf(
@@ -148,6 +162,7 @@ class WireGuardRotator:
         self._active_conf_path: Path | None = None
         self._active_name: str = ""
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
+        self._saved_resolv_conf: str | None = None
 
     @property
     def has_configs(self) -> bool:
@@ -181,21 +196,39 @@ class WireGuardRotator:
         return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
     def _apply_systemd_dns(self, dns_ips: list[str]) -> None:
-        if not dns_ips or not shutil.which("resolvectl"):
+        if not dns_ips:
             return
         prefix = self._cmd_prefix()
-        subprocess.run(
-            [*prefix, "resolvectl", "dns", self._interface, *dns_ips],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        subprocess.run(
-            [*prefix, "resolvectl", "domain", self._interface, "~."],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        if shutil.which("resolvectl"):
+            r1 = subprocess.run(
+                [*prefix, "resolvectl", "dns", self._interface, *dns_ips],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            r2 = subprocess.run(
+                [*prefix, "resolvectl", "domain", self._interface, "~."],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if r1.returncode == 0 and r2.returncode == 0:
+                return
+            print(f"Warning: resolvectl failed ({r1.stderr.strip()} {r2.stderr.strip()})")
+        resolv_conf = Path("/etc/resolv.conf")
+        if resolv_conf.exists() and not resolv_conf.is_symlink():
+            try:
+                self._saved_resolv_conf = resolv_conf.read_text(encoding="utf-8")
+            except OSError:
+                self._saved_resolv_conf = None
+            content = "".join(f"nameserver {ip}\n" for ip in dns_ips)
+            subprocess.run(
+                [*prefix, "tee", "/etc/resolv.conf"],
+                input=content,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
 
     def _stage_conf(self, prepared_text: str) -> str:
         """Write config to /etc/wireguard/<iface>.conf as root (0600) when possible."""
@@ -230,9 +263,17 @@ class WireGuardRotator:
             headers={"User-Agent": "Mozilla/5.0"},
         )
         try:
-            with urllib.request.urlopen(req, timeout=8) as resp:
+            with urllib.request.urlopen(req, timeout=10) as resp:
                 return 200 <= resp.status < 400
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError):
+        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+            wg_stat = subprocess.run(
+                [*self._cmd_prefix(), "wg", "show", self._interface],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            detail = wg_stat.stdout.strip().replace("\n", " | ") if wg_stat.returncode == 0 else wg_stat.stderr.strip()
+            print(f"WireGuard connectivity check failed ({exc}); wg status: {detail}")
             return False
 
     def disconnect(self) -> None:
@@ -250,6 +291,15 @@ class WireGuardRotator:
                     capture_output=True,
                     check=False,
                 )
+        if self._saved_resolv_conf is not None:
+            subprocess.run(
+                [*self._cmd_prefix(), "tee", "/etc/resolv.conf"],
+                input=self._saved_resolv_conf,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self._saved_resolv_conf = None
         self._active_conf_path = None
         self._active_name = ""
         if self._temp_dir is not None:
