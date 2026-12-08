@@ -1,4 +1,4 @@
-"""Burn channel name watermarks onto downloaded videos (top-left glass + bottom-right pill)."""
+"""Burn a clean, frosted-glass channel name watermark onto downloaded videos."""
 
 import os
 from pathlib import Path
@@ -20,11 +20,11 @@ VALID_POSITIONS = {
 def parse_positions(position: str) -> list[str]:
     """Parse one or more comma-separated watermark positions, preserving order."""
     items: list[str] = []
-    for raw in (position or "top-left,bottom-right").split(","):
+    for raw in (position or "top-left").split(","):
         pos = raw.strip().lower()
         if pos in VALID_POSITIONS and pos not in items:
             items.append(pos)
-    return items or ["top-left", "bottom-right"]
+    return items or ["top-left"]
 
 
 def _resolve_box_coords(
@@ -168,7 +168,7 @@ def apply_watermark(
     video_path: Path,
     text: str,
     *,
-    position: str = "top-left,bottom-right",
+    position: str = "top-left",
 ) -> Path:
     """Overlay watermarks onto video_path in-place in a single ffmpeg pass."""
     clean_text = " ".join((text or "").split()).strip()
@@ -182,7 +182,10 @@ def apply_watermark(
     width = max(2, raw_w - (raw_w % 2))
     height = max(2, raw_h - (raw_h % 2))
     margin_x = max(14, int(width * 0.032))
-    margin_y = max(16, int(height * 0.038))
+    # Leave extra top clearance on portrait Shorts/Reels so the badge sits below player Play/Sound buttons.
+    is_portrait = height > width
+    top_margin_y = max(24, int(height * (0.095 if is_portrait else 0.045)))
+    bottom_margin_y = max(16, int(height * 0.038))
 
     temp_files: list[Path] = []
     temp_out = video_path.with_name(f"{video_path.stem}.watermarked{video_path.suffix}")
@@ -195,6 +198,7 @@ def apply_watermark(
         step_idx = 0
 
         for pos in positions:
+            pos_margin_y = top_margin_y if pos.startswith("top-") else bottom_margin_y
             if pos == "bottom-right":
                 pill_png = video_path.with_name(f"{video_path.stem}.wm.{step_idx}.png")
                 temp_files.append(pill_png)
@@ -202,7 +206,7 @@ def apply_watermark(
                     clean_text, width, height, pill_png
                 )
                 pos_x, pos_y = _resolve_box_coords(
-                    pos, width, height, badge_w, badge_h, margin_x, margin_y
+                    pos, width, height, badge_w, badge_h, margin_x, pos_margin_y
                 )
                 inputs.extend(["-i", str(pill_png)])
                 next_label = f"cur{step_idx + 1}"
@@ -221,7 +225,7 @@ def apply_watermark(
                     clean_text, width, height, mask_png, glass_png
                 )
                 pos_x, pos_y = _resolve_box_coords(
-                    pos, width, height, badge_w, badge_h, margin_x, margin_y
+                    pos, width, height, badge_w, badge_h, margin_x, pos_margin_y
                 )
                 inputs.extend(["-i", str(mask_png), "-i", str(glass_png)])
                 mask_in = input_idx

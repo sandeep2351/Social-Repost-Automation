@@ -7,7 +7,7 @@ Daily automation that:
 4. Downloads the video via `yt-dlp` + `ffmpeg` (or SocialCrawl for Instagram).
 5. Uses Amazon Bedrock to generate a YouTube title, description (with source channel credit), tags, and a punchy thumbnail headline.
 6. Extracts a crisp frame from the video and renders a `1280x720` thumbnail (supports both landscape 16:9 and vertical 9:16 Reels/Shorts).
-7. Burns clean channel watermarks (`Chinni Kathalu 3D` in a top-left glass badge + bottom-right pill by default) onto every video.
+7. Burns a clean frosted-glass channel watermark (`Chinni Kathalu 3D` in the top-left below player controls by default) onto every video.
 8. Uploads both the video and thumbnail to Google Drive, uploads the video + thumbnail to your YouTube channel, and records all video/part IDs in `state/posted_history.json` so nothing is duplicated.
 
 ## 1. Configure Channels

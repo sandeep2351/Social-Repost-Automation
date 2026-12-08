@@ -679,7 +679,7 @@ class CuratorTests(unittest.TestCase):
             # up (wg-us), down (wg-us), up (wg-nl), down (wg-nl on exit)
             self.assertEqual(actions, ["up", "down", "up", "down"])
 
-    def test_apply_watermark_burns_top_left_glass_and_bottom_right_pill(self) -> None:
+    def test_apply_watermark_burns_top_left_glass_below_controls(self) -> None:
         from curator.watermark import apply_watermark
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -709,7 +709,7 @@ class CuratorTests(unittest.TestCase):
                 check=True,
             )
             before_size = vid.stat().st_size
-            out = apply_watermark(vid, "Chinni Kathalu 3D", position="top-left,bottom-right")
+            out = apply_watermark(vid, "Chinni Kathalu 3D", position="top-left")
             self.assertEqual(out, vid)
             self.assertTrue(vid.exists())
             self.assertNotEqual(vid.stat().st_size, before_size)
@@ -717,7 +717,7 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual((w, h), (360, 640))
             self.assertGreater(dur, 0.8)
 
-            # Verify both top-left glass and bottom-right pill corners contain watermark pixels.
+            # Verify top-left glass badge sits below top player icons (~9.5% y) and bottom-right stays clean.
             frame = tmp_dir / "check.png"
             subprocess.run(
                 ["ffmpeg", "-y", "-i", str(vid), "-frames:v", "1", str(frame)],
@@ -727,10 +727,12 @@ class CuratorTests(unittest.TestCase):
             from PIL import Image
 
             img = Image.open(frame).convert("RGB")
-            top_left = img.crop((0, 0, img.width // 2, 100))
+            very_top = img.crop((0, 0, img.width, 45))
+            top_left_below = img.crop((0, 50, img.width - 20, 140))
             bottom_right = img.crop((img.width // 2, img.height - 100, img.width, img.height))
-            self.assertGreater(max(hi for _, hi in top_left.getextrema()), 160)
-            self.assertGreater(max(hi for _, hi in bottom_right.getextrema()), 180)
+            self.assertLess(max(hi for _, hi in very_top.getextrema()), 145)
+            self.assertGreater(max(hi for _, hi in top_left_below.getextrema()), 160)
+            self.assertLess(max(hi for _, hi in bottom_right.getextrema()), 145)
 
 
 if __name__ == "__main__":
