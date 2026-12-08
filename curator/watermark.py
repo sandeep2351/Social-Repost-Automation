@@ -64,20 +64,26 @@ def _measure_badge(
     video_height: int,
 ) -> tuple:
     short_side = max(240, min(video_width, video_height))
-    font_size = max(18, min(42, int(short_side * 0.032)))
-    font = _font(font_size)
+    font_size = max(22, min(64, int(short_side * 0.044)))
+    max_badge_w = max(120, int(video_width * 0.85))
 
     probe_img = Image.new("RGBA", (16, 16), (0, 0, 0, 0))
     probe_draw = ImageDraw.Draw(probe_img)
-    bbox = probe_draw.textbbox((0, 0), clean_text, font=font)
-    text_w = bbox[2] - bbox[0]
-    text_h = bbox[3] - bbox[1]
+    while True:
+        font = _font(font_size)
+        bbox = probe_draw.textbbox((0, 0), clean_text, font=font)
+        text_w = bbox[2] - bbox[0]
+        text_h = bbox[3] - bbox[1]
+        pad_x = max(14, int(font_size * 0.56))
+        pad_y = max(8, int(font_size * 0.36))
+        canvas_w = text_w + pad_x * 2 + 4
+        if canvas_w <= max_badge_w or font_size <= 16:
+            break
+        font_size -= 2
 
-    pad_x = max(12, int(font_size * 0.55))
-    pad_y = max(7, int(font_size * 0.34))
-    canvas_w = min(video_width, text_w + pad_x * 2 + 4)
+    canvas_w = min(video_width, canvas_w)
     canvas_h = min(video_height, text_h + pad_y * 2 + 4)
-    radius = max(8, canvas_h // 3)
+    radius = max(10, canvas_h // 3)
     text_x = pad_x - bbox[0]
     text_y = pad_y - bbox[1]
     return font, canvas_w, canvas_h, radius, text_x, text_y
@@ -112,12 +118,12 @@ def render_glass_watermark_assets(
     draw.rounded_rectangle(
         (0, 0, canvas_w - 1, canvas_h - 1),
         radius=radius,
-        fill=(255, 255, 255, 20),
-        outline=(255, 255, 255, 85),
-        width=1,
+        fill=(255, 255, 255, 24),
+        outline=(255, 255, 255, 100),
+        width=2,
     )
-    draw.text((text_x + 1, text_y + 1), clean_text, font=font, fill=(0, 0, 0, 65))
-    draw.text((text_x, text_y), clean_text, font=font, fill=(255, 255, 255, 130))
+    draw.text((text_x + 2, text_y + 2), clean_text, font=font, fill=(0, 0, 0, 75))
+    draw.text((text_x, text_y), clean_text, font=font, fill=(255, 255, 255, 155))
 
     mask_path.parent.mkdir(parents=True, exist_ok=True)
     overlay_path.parent.mkdir(parents=True, exist_ok=True)
