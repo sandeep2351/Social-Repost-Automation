@@ -679,7 +679,7 @@ class CuratorTests(unittest.TestCase):
             # up (wg-us), down (wg-us), up (wg-nl), down (wg-nl on exit)
             self.assertEqual(actions, ["up", "down", "up", "down"])
 
-    def test_apply_watermark_burns_bottom_right_text(self) -> None:
+    def test_apply_watermark_burns_top_left_glass_and_bottom_right_pill(self) -> None:
         from curator.watermark import apply_watermark
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -709,7 +709,7 @@ class CuratorTests(unittest.TestCase):
                 check=True,
             )
             before_size = vid.stat().st_size
-            out = apply_watermark(vid, "Chinni Kathalu 3D", position="bottom-right")
+            out = apply_watermark(vid, "Chinni Kathalu 3D", position="top-left,bottom-right")
             self.assertEqual(out, vid)
             self.assertTrue(vid.exists())
             self.assertNotEqual(vid.stat().st_size, before_size)
@@ -717,7 +717,7 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual((w, h), (360, 640))
             self.assertGreater(dur, 0.8)
 
-            # Verify bottom-right corner contains bright watermark pixels over navy background.
+            # Verify both top-left glass and bottom-right pill corners contain watermark pixels.
             frame = tmp_dir / "check.png"
             subprocess.run(
                 ["ffmpeg", "-y", "-i", str(vid), "-frames:v", "1", str(frame)],
@@ -727,9 +727,10 @@ class CuratorTests(unittest.TestCase):
             from PIL import Image
 
             img = Image.open(frame).convert("RGB")
-            corner = img.crop((img.width // 2, img.height - 80, img.width, img.height))
-            max_channel = max(hi for _, hi in corner.getextrema())
-            self.assertGreater(max_channel, 180)
+            top_left = img.crop((0, 0, img.width // 2, 100))
+            bottom_right = img.crop((img.width // 2, img.height - 100, img.width, img.height))
+            self.assertGreater(max(hi for _, hi in top_left.getextrema()), 160)
+            self.assertGreater(max(hi for _, hi in bottom_right.getextrema()), 180)
 
 
 if __name__ == "__main__":

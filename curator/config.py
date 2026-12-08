@@ -113,7 +113,8 @@ class Config:
         self.add_watermark = _flag("ADD_WATERMARK", "yes")
         self.watermark_text = os.environ.get("WATERMARK_TEXT", "Chinni Kathalu 3D").strip()
         self.watermark_position = (
-            os.environ.get("WATERMARK_POSITION", "bottom-right").strip().lower() or "bottom-right"
+            os.environ.get("WATERMARK_POSITION", "top-left,bottom-right").strip().lower()
+            or "top-left,bottom-right"
         )
 
         self.socialcrawl_api_key = os.environ.get("SOCIALCRAWL_API_KEY", "").strip()
