@@ -110,6 +110,12 @@ class Config:
         self.youtube_privacy = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
         self.youtube_category_id = os.environ.get("YOUTUBE_CATEGORY_ID", "22").strip() or "22"
 
+        self.add_watermark = _flag("ADD_WATERMARK", "yes")
+        self.watermark_text = os.environ.get("WATERMARK_TEXT", "Chinni Kathalu 3D").strip()
+        self.watermark_position = (
+            os.environ.get("WATERMARK_POSITION", "bottom-right").strip().lower() or "bottom-right"
+        )
+
         self.socialcrawl_api_key = os.environ.get("SOCIALCRAWL_API_KEY", "").strip()
         ig_cookies = os.environ.get("IG_COOKIES_FILE", "").strip()
         yt_cookies = os.environ.get("YT_COOKIES_FILE", "").strip()

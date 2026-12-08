@@ -61,6 +61,9 @@ jobs:
           DRIVE_TOKEN_JSON: ${{ secrets.DRIVE_TOKEN_JSON }}
           DRIVE_FOLDER_ID: ${{ secrets.DRIVE_FOLDER_ID }}
           YOUTUBE_PRIVACY: ${{ secrets.YOUTUBE_PRIVACY }}
+          ADD_WATERMARK: ${{ secrets.ADD_WATERMARK }}
+          WATERMARK_TEXT: ${{ secrets.WATERMARK_TEXT }}
+          WATERMARK_POSITION: ${{ secrets.WATERMARK_POSITION }}
           SOCIALCRAWL_API_KEY: ${{ secrets.SOCIALCRAWL_API_KEY }}
           IG_COOKIES_TXT: ${{ secrets.IG_COOKIES_TXT }}
           YT_COOKIES_TXT: ${{ secrets.YT_COOKIES_TXT }}
@@ -140,6 +143,9 @@ jobs:
               wg_bundle.chmod(0o600)
               lines.append(f"WG_CONFIGS_FILE={wg_bundle}")
           for key in (
+              "ADD_WATERMARK",
+              "WATERMARK_TEXT",
+              "WATERMARK_POSITION",
               "WATERMARK_GATEWAY_URL",
               "GATEWAY_API_KEY",
               "CLEANVID_API_KEY",

@@ -679,6 +679,58 @@ class CuratorTests(unittest.TestCase):
             # up (wg-us), down (wg-us), up (wg-nl), down (wg-nl on exit)
             self.assertEqual(actions, ["up", "down", "up", "down"])
 
+    def test_apply_watermark_burns_bottom_right_text(self) -> None:
+        from curator.watermark import apply_watermark
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            vid = tmp_dir / "sample.mp4"
+            subprocess.run(
+                [
+                    "ffmpeg",
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "color=c=navy:s=360x640:d=1:r=15",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "sine=frequency=440:duration=1",
+                    "-c:v",
+                    "libx264",
+                    "-pix_fmt",
+                    "yuv420p",
+                    "-c:a",
+                    "aac",
+                    str(vid),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            before_size = vid.stat().st_size
+            out = apply_watermark(vid, "Chinni Kathalu 3D", position="bottom-right")
+            self.assertEqual(out, vid)
+            self.assertTrue(vid.exists())
+            self.assertNotEqual(vid.stat().st_size, before_size)
+            w, h, dur = probe_video(vid)
+            self.assertEqual((w, h), (360, 640))
+            self.assertGreater(dur, 0.8)
+
+            # Verify bottom-right corner contains bright watermark pixels over navy background.
+            frame = tmp_dir / "check.png"
+            subprocess.run(
+                ["ffmpeg", "-y", "-i", str(vid), "-frames:v", "1", str(frame)],
+                capture_output=True,
+                check=True,
+            )
+            from PIL import Image
+
+            img = Image.open(frame).convert("RGB")
+            corner = img.crop((img.width // 2, img.height - 80, img.width, img.height))
+            max_channel = max(hi for _, hi in corner.getextrema())
+            self.assertGreater(max_channel, 180)
+
 
 if __name__ == "__main__":
     unittest.main()

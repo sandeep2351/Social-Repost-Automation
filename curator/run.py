@@ -30,6 +30,7 @@ from .sources import (
 )
 from .thumbnail import render_thumbnail
 from .vpn import WireGuardRotator
+from .watermark import apply_watermark
 
 
 
@@ -202,6 +203,8 @@ def _run_check(config: Config) -> int:
     print(f"- Drive token: {config.drive_token} ({'exists' if config.drive_token.exists() else 'MISSING'})")
     print(f"- Post to Drive: {config.post_to_drive}")
     print(f"- Post to YouTube: {config.post_to_youtube} (privacy={config.youtube_privacy})")
+    wm_status = f"{config.watermark_text} ({config.watermark_position})" if config.add_watermark and config.watermark_text else "disabled"
+    print(f"- Watermark overlay: {wm_status}")
 
     try:
         selection, channels = load_channels(config)
@@ -311,6 +314,16 @@ def main(argv: list[str] | None = None) -> int:
 
             # Remove watermark only for the selected channels (disabled for now)
             # remove_watermark_if_required(video)
+
+            if config.add_watermark and config.watermark_text:
+                apply_watermark(
+                    video.file_path,
+                    config.watermark_text,
+                    position=config.watermark_position,
+                )
+                print(
+                    f"Added watermark ({config.watermark_text!r}, {config.watermark_position}): {video.file_path}"
+                )
 
             metadata = generate_metadata(config, video, use_ai=not args.no_ai)
             print(f"Title ({metadata.model_used}): {metadata.title}")
