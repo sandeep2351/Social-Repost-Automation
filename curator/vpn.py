@@ -8,6 +8,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import urllib.error
 import urllib.request
 
@@ -163,6 +164,7 @@ class WireGuardRotator:
         self._active_name: str = ""
         self._temp_dir: tempfile.TemporaryDirectory[str] | None = None
         self._saved_resolv_conf: str | None = None
+        self._disabled_uplink_dns: str = ""
 
     @property
     def has_configs(self) -> bool:
@@ -195,19 +197,56 @@ class WireGuardRotator:
         cmd = [*self._cmd_prefix(), "wg-quick", action, target]
         return subprocess.run(cmd, capture_output=True, text=True, check=False)
 
+    def _default_uplink_interface(self) -> str:
+        if not shutil.which("ip"):
+            return ""
+        proc = subprocess.run(
+            ["ip", "-4", "route", "show", "default"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        for line in proc.stdout.splitlines():
+            parts = line.split()
+            if "dev" in parts:
+                idx = parts.index("dev")
+                if idx + 1 < len(parts):
+                    iface = parts[idx + 1].strip()
+                    if iface and iface != self._interface:
+                        return iface
+        return ""
+
     def _apply_systemd_dns(self, dns_ips: list[str]) -> None:
-        if not dns_ips:
-            return
+        merged_dns: list[str] = []
+        for ip in [*dns_ips, "1.1.1.1", "8.8.8.8"]:
+            if ip and ip not in merged_dns:
+                merged_dns.append(ip)
         prefix = self._cmd_prefix()
         if shutil.which("resolvectl"):
             r1 = subprocess.run(
-                [*prefix, "resolvectl", "dns", self._interface, *dns_ips],
+                [*prefix, "resolvectl", "dns", self._interface, *merged_dns],
                 capture_output=True,
                 text=True,
                 check=False,
             )
             r2 = subprocess.run(
                 [*prefix, "resolvectl", "domain", self._interface, "~."],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            uplink = self._default_uplink_interface()
+            if uplink:
+                r3 = subprocess.run(
+                    [*prefix, "resolvectl", "default-route", uplink, "false"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if r3.returncode == 0:
+                    self._disabled_uplink_dns = uplink
+            subprocess.run(
+                [*prefix, "resolvectl", "flush-caches"],
                 capture_output=True,
                 text=True,
                 check=False,
@@ -221,7 +260,7 @@ class WireGuardRotator:
                 self._saved_resolv_conf = resolv_conf.read_text(encoding="utf-8")
             except OSError:
                 self._saved_resolv_conf = None
-            content = "".join(f"nameserver {ip}\n" for ip in dns_ips)
+            content = "".join(f"nameserver {ip}\n" for ip in merged_dns)
             subprocess.run(
                 [*prefix, "tee", "/etc/resolv.conf"],
                 input=content,
@@ -262,22 +301,44 @@ class WireGuardRotator:
             self._connectivity_url,
             headers={"User-Agent": "Mozilla/5.0"},
         )
-        try:
-            with urllib.request.urlopen(req, timeout=10) as resp:
-                return 200 <= resp.status < 400
-        except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
-            wg_stat = subprocess.run(
-                [*self._cmd_prefix(), "wg", "show", self._interface],
+        last_exc: Exception | None = None
+        for attempt in range(3):
+            if attempt > 0:
+                time.sleep(1.5)
+            try:
+                with urllib.request.urlopen(req, timeout=8) as resp:
+                    if 200 <= resp.status < 400:
+                        return True
+            except (urllib.error.URLError, urllib.error.HTTPError, TimeoutError, OSError) as exc:
+                last_exc = exc
+
+        wg_stat = subprocess.run(
+            [*self._cmd_prefix(), "wg", "show", self._interface],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        detail = wg_stat.stdout.strip().replace("\n", " | ") if wg_stat.returncode == 0 else wg_stat.stderr.strip()
+        print(f"WireGuard connectivity check failed ({last_exc}); wg status: {detail}")
+        return False
+
+    def disconnect(self) -> None:
+        """Tear down the active WireGuard interface if one is up."""
+        if self._disabled_uplink_dns and shutil.which("resolvectl"):
+            prefix = self._cmd_prefix()
+            subprocess.run(
+                [*prefix, "resolvectl", "default-route", self._disabled_uplink_dns, "true"],
                 capture_output=True,
                 text=True,
                 check=False,
             )
-            detail = wg_stat.stdout.strip().replace("\n", " | ") if wg_stat.returncode == 0 else wg_stat.stderr.strip()
-            print(f"WireGuard connectivity check failed ({exc}); wg status: {detail}")
-            return False
-
-    def disconnect(self) -> None:
-        """Tear down the active WireGuard interface if one is up."""
+            subprocess.run(
+                [*prefix, "resolvectl", "flush-caches"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self._disabled_uplink_dns = ""
         if self._active_conf_path:
             target = str(self._active_conf_path)
             proc = self._run_wg_quick("down", target)
