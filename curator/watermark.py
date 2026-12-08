@@ -112,18 +112,18 @@ def render_glass_watermark_assets(
         fill=255,
     )
 
-    # Clear frosted-glass tint + thin specular edge + translucent text so background stays visible.
+    # Smoked-grey frosted-glass tint + subtle rim + crisp light text so it pops on bright and dark scenes.
     overlay = Image.new("RGBA", (canvas_w, canvas_h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(overlay)
     draw.rounded_rectangle(
         (0, 0, canvas_w - 1, canvas_h - 1),
         radius=radius,
-        fill=(255, 255, 255, 24),
-        outline=(255, 255, 255, 100),
+        fill=(18, 20, 28, 88),
+        outline=(255, 255, 255, 85),
         width=2,
     )
-    draw.text((text_x + 2, text_y + 2), clean_text, font=font, fill=(0, 0, 0, 75))
-    draw.text((text_x, text_y), clean_text, font=font, fill=(255, 255, 255, 155))
+    draw.text((text_x + 2, text_y + 2), clean_text, font=font, fill=(0, 0, 0, 130))
+    draw.text((text_x, text_y), clean_text, font=font, fill=(245, 247, 250, 205))
 
     mask_path.parent.mkdir(parents=True, exist_ok=True)
     overlay_path.parent.mkdir(parents=True, exist_ok=True)
