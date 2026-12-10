@@ -23,6 +23,15 @@ def token_path(config: Config, service_name: str):
     raise KeyError(service_name)
 
 
+def _expired_token_message(service_name: str, path, detail: str) -> str:
+    return (
+        f"Google {service_name} token at {path} expired or was revoked ({detail}). "
+        "Re-run `python -m curator.run --auth` locally, sync GitHub secrets "
+        "(`./scripts/sync_github_secrets.sh`), and publish your Google OAuth "
+        "consent screen to Production in Google Cloud Console so tokens do not expire every 7 days."
+    )
+
+
 def connect(config: Config, service_name: str, *, force_reauth: bool = False) -> Credentials:
     """Reuse or refresh saved credentials, or run local browser consent flow."""
     scopes = SERVICES[service_name]
@@ -33,20 +42,28 @@ def connect(config: Config, service_name: str, *, force_reauth: bool = False) ->
         creds = Credentials.from_authorized_user_file(str(path), scopes)
     if creds and creds.valid:
         return creds
-    if creds and creds.expired and creds.refresh_token:
-        try:
-            creds.refresh(Request())
-            path.write_text(creds.to_json(), encoding="utf-8")
-            return creds
-        except RefreshError as exc:
+    if creds and creds.expired:
+        if creds.refresh_token:
+            try:
+                creds.refresh(Request())
+                path.write_text(creds.to_json(), encoding="utf-8")
+                return creds
+            except RefreshError as exc:
+                if not sys.stdin.isatty():
+                    raise RuntimeError(_expired_token_message(service_name, path, str(exc))) from exc
+                print(f"Saved {service_name} token expired/revoked; opening browser to re-authenticate...")
+                creds = None
+        else:
             if not sys.stdin.isatty():
                 raise RuntimeError(
-                    f"Google {service_name} token at {path} expired or was revoked ({exc}). "
-                    "Re-run `python -m curator.run --auth` locally (and publish your Google OAuth "
-                    "consent screen to Production in Google Cloud Console so tokens do not expire every 7 days)."
-                ) from exc
-            print(f"Saved {service_name} token expired/revoked; opening browser to re-authenticate...")
+                    _expired_token_message(service_name, path, "missing refresh_token")
+                )
             creds = None
+
+    if not sys.stdin.isatty() and not force_reauth:
+        raise RuntimeError(
+            _expired_token_message(service_name, path, "non-interactive environment without valid token")
+        )
 
     if not config.client_secret.exists():
         raise FileNotFoundError(
@@ -56,6 +73,22 @@ def connect(config: Config, service_name: str, *, force_reauth: bool = False) ->
     creds = flow.run_local_server(port=0, prompt="consent")
     path.write_text(creds.to_json(), encoding="utf-8")
     return creds
+
+
+def validate_credentials(config: Config) -> list[str]:
+    """Validate and refresh enabled Google OAuth tokens before starting downloads."""
+    services: list[str] = []
+    if config.post_to_drive:
+        services.append("drive")
+    if config.post_to_youtube:
+        services.append("youtube")
+    errors: list[str] = []
+    for name in services:
+        try:
+            connect(config, name)
+        except Exception as exc:
+            errors.append(str(exc))
+    return errors
 
 
 def connect_all(config: Config) -> None:

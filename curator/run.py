@@ -16,7 +16,7 @@ from urllib.parse import urlparse
 import requests
 
 from .config import PROJECT_ROOT, Config
-from .google_auth import connect_all
+from .google_auth import connect_all, validate_credentials
 from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
 from .publish import ensure_folder, upload_drive, upload_youtube
@@ -279,6 +279,12 @@ def main(argv: list[str] | None = None) -> int:
         for gap in gaps:
             print(f"Error: {gap}", file=sys.stderr)
         return 1
+    if need_google:
+        auth_errors = validate_credentials(config)
+        if auth_errors:
+            for err in auth_errors:
+                print(f"Error: {err}", file=sys.stderr)
+            return 1
 
     known_keys = posted_keys(config.history_path)
     run_count = 1 if args.url else max(1, args.count)

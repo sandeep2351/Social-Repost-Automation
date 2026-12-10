@@ -734,6 +734,81 @@ class CuratorTests(unittest.TestCase):
             self.assertGreater(max(hi for _, hi in top_left_below.getextrema()), 160)
             self.assertLess(max(hi for _, hi in bottom_right.getextrema()), 145)
 
+    def test_validate_credentials_fails_fast_on_expired_non_tty_tokens(self) -> None:
+        from unittest.mock import patch
+
+        from google.auth.exceptions import RefreshError
+
+        from curator.google_auth import validate_credentials
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            client_secret = tmp_dir / "client_secret.json"
+            drive_token = tmp_dir / "drive_token.json"
+            youtube_token = tmp_dir / "youtube_token.json"
+            client_secret.write_text('{"installed": {"client_id": "x"}}', encoding="utf-8")
+            token_payload = json.dumps(
+                {
+                    "token": "expired",
+                    "refresh_token": "r1",
+                    "token_uri": "https://oauth2.googleapis.com/token",
+                    "client_id": "x",
+                    "client_secret": "s",
+                    "expiry": "2020-01-01T00:00:00Z",
+                }
+            )
+            drive_token.write_text(token_payload, encoding="utf-8")
+            youtube_token.write_text(token_payload, encoding="utf-8")
+
+            cfg = Config()
+            cfg.client_secret = client_secret
+            cfg.drive_token = drive_token
+            cfg.youtube_token = youtube_token
+            cfg.post_to_drive = True
+            cfg.post_to_youtube = True
+
+            with (
+                patch("curator.google_auth.sys.stdin.isatty", return_value=False),
+                patch(
+                    "google.oauth2.credentials.Credentials.refresh",
+                    side_effect=RefreshError("invalid_grant: Token has been expired or revoked."),
+                ),
+                patch("curator.google_auth.InstalledAppFlow.from_client_secrets_file") as mock_flow,
+            ):
+                errors = validate_credentials(cfg)
+
+            self.assertEqual(len(errors), 2)
+            self.assertIn("Google drive token", errors[0])
+            self.assertIn("Google youtube token", errors[1])
+            mock_flow.assert_not_called()
+
+    def test_main_aborts_before_download_when_google_tokens_invalid(self) -> None:
+        from unittest.mock import patch
+
+        from curator import run as curator_run
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = Config()
+            cfg.client_secret = tmp_dir / "client_secret.json"
+            cfg.drive_token = tmp_dir / "drive_token.json"
+            cfg.youtube_token = tmp_dir / "youtube_token.json"
+            for p in (cfg.client_secret, cfg.drive_token, cfg.youtube_token):
+                p.write_text("{}", encoding="utf-8")
+            cfg.post_to_drive = True
+            cfg.post_to_youtube = True
+
+            with (
+                patch("curator.run.Config", return_value=cfg),
+                patch("curator.run.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("curator.run.validate_credentials", return_value=["drive token expired"]),
+                patch("curator.run.pick_and_download") as mock_download,
+            ):
+                rc = curator_run.main([])
+
+            self.assertEqual(rc, 1)
+            mock_download.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
