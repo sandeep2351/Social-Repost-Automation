@@ -109,6 +109,13 @@
       "enabled": true
     },
     {
+      "name": "Kosamerupu Kathalu",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@KosamerupuKathalu/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
