@@ -66,7 +66,7 @@ class CuratorTests(unittest.TestCase):
             )
             self.assertEqual(posted_keys(hist), {"youtube:abc123"})
 
-    def test_fallback_metadata_includes_credit(self) -> None:
+    def test_fallback_metadata_excludes_source_credit(self) -> None:
         cfg = Config()
         video = DownloadedVideo(
             platform="instagram",
@@ -82,8 +82,9 @@ class CuratorTests(unittest.TestCase):
             tags=["tech", "gadgets"],
         )
         meta = generate_metadata(cfg, video, use_ai=False)
-        self.assertIn("Tech Creator", meta.description)
-        self.assertIn("https://www.instagram.com/reel/reel123/", meta.description)
+        self.assertIn("Testing a new gadget on desk.", meta.description)
+        self.assertNotIn("Source Credit", meta.description)
+        self.assertNotIn("https://www.instagram.com/reel/reel123/", meta.description)
         self.assertTrue(len(meta.title) > 0)
         self.assertTrue(len(meta.thumbnail_headline) > 0)
 
@@ -814,13 +815,22 @@ class CuratorTests(unittest.TestCase):
 
         caption = build_instagram_caption(
             title="Oil Lamp Twist",
-            description="A gripping story.\n\n#Stories #Twist",
+            description=(
+                "A gripping story.\n\n#Stories #Twist\n\n"
+                "--- Source Credit ---\n"
+                "Creator / Channel: Alex Clips 3 (Youtube)\n"
+                "Channel URL: https://www.youtube.com/@Alex_clips_3/shorts\n"
+                "Original Video: https://www.youtube.com/watch?v=vQkiitrRiow"
+            ),
             tags=["Stories", "Telugu Shorts", "Mystery"],
             youtube_video_id="abc123XYZ00",
             youtube_channel_url="https://www.youtube.com/@Chinni-Kathalu-3D",
         )
         self.assertIn("Oil Lamp Twist", caption)
         self.assertIn("A gripping story.", caption)
+        self.assertNotIn("Source Credit", caption)
+        self.assertNotIn("Alex Clips 3", caption)
+        self.assertNotIn("vQkiitrRiow", caption)
         self.assertIn("Watch on YouTube: https://www.youtube.com/watch?v=abc123XYZ00", caption)
         self.assertIn("YouTube Channel: https://www.youtube.com/@Chinni-Kathalu-3D", caption)
         self.assertIn("#TeluguShorts", caption)

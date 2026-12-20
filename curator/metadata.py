@@ -1,4 +1,4 @@
-"""Generate YouTube title, description (with source credit), tags, and thumbnail text via Amazon Bedrock."""
+"""Generate YouTube title, description, tags, and thumbnail text via Amazon Bedrock."""
 
 from dataclasses import dataclass
 import json
@@ -121,32 +121,16 @@ def _parse_json_object(raw: str) -> dict:
     return json.loads(cleaned)
 
 
-def _credit_block(video: DownloadedVideo) -> str:
-    urls = video.part_urls if len(video.part_urls) > 1 else [video.source_url]
-    if len(urls) == 1:
-        source_lines = f"Original Video: {urls[0]}"
-    else:
-        source_lines = "\n".join(
-            f"Original Video (Part {idx + 1}): {u}" for idx, u in enumerate(urls)
-        )
-    return (
-        "--- Source Credit ---\n"
-        f"Creator / Channel: {video.channel_name} ({video.platform.title()})\n"
-        f"Channel URL: {video.channel_url}\n"
-        f"{source_lines}"
-    )
-
-
 def _fallback_metadata(video: DownloadedVideo) -> VideoMetadata:
     base_title = (video.original_title or f"{video.channel_name} Highlight").strip()
     base_title = re.sub(r"\s+", " ", base_title)[:95]
     summary = (video.original_description or base_title).strip()
     if len(summary) > 400:
         summary = summary[:397].rstrip() + "..."
-    description = f"{summary}\n\n{_credit_block(video)}"
+    description = summary
     headline_words = re.sub(r"[^a-zA-Z0-9\s!?'-]", "", base_title).split()[:5]
     headline = " ".join(headline_words).upper() or "WATCH THIS NOW"
-    tags = video.tags[:10] if video.tags else [video.channel_name, video.platform, "shorts", "viral"]
+    tags = video.tags[:10] if video.tags else ["shorts", "stories", "viral"]
     return VideoMetadata(
         title=base_title,
         description=description,
@@ -199,7 +183,7 @@ Return ONLY a JSON object with keys:
         if not headline:
             headline = fallback.thumbnail_headline
 
-        full_description = f"{body_desc}\n\n{_credit_block(video)}"
+        full_description = body_desc
         return VideoMetadata(
             title=title,
             description=full_description,

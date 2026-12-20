@@ -159,6 +159,17 @@ def _format_hashtags(tags: list[str], existing_text: str, *, limit: int = 15) ->
     return " ".join(hashtags)
 
 
+def _strip_source_credit(text: str) -> str:
+    """Remove any embedded '--- Source Credit ---' block from descriptions."""
+    cleaned = re.split(r"\n*\s*---\s*Source Credit\s*---.*", text or "", maxsplit=1, flags=re.IGNORECASE | re.DOTALL)[0]
+    lines = [
+        line
+        for line in cleaned.splitlines()
+        if not re.match(r"^\s*(Creator\s*/\s*Channel|Channel URL|Original Video(?:\s*\(Part\s*\d+\))?)\s*:", line, re.IGNORECASE)
+    ]
+    return "\n".join(lines).strip()
+
+
 def build_instagram_caption(
     *,
     title: str,
@@ -169,7 +180,7 @@ def build_instagram_caption(
 ) -> str:
     """Build an Instagram Reels caption with description, hashtags, and YouTube links."""
     clean_title = (title or "").strip()
-    clean_desc = (description or "").strip()
+    clean_desc = _strip_source_credit(description)
     if clean_title and clean_title.lower() not in clean_desc.lower()[: max(120, len(clean_title) + 20)]:
         body = f"{clean_title}\n\n{clean_desc}" if clean_desc else clean_title
     else:
