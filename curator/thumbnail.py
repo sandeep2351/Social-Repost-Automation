@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import re
 import subprocess
 
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont, ImageOps
@@ -118,6 +119,133 @@ def _draw_shadowed_lines(
         draw.text((x, y), line, font=font, fill=fill)
 
 
+def _ascii_text(raw: str, fallback: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9\s!?.,'&·•-]+", " ", raw or "")
+    collapsed = " ".join(cleaned.split()).strip()
+    return collapsed.upper() if len(re.sub(r"[^A-Za-z0-9]", "", collapsed)) >= 2 else fallback
+
+
+def _draw_centered_shadowed_lines(
+    draw: ImageDraw.ImageDraw,
+    lines: list[str],
+    center_x: int,
+    start_y: int,
+    font,
+    line_height: int,
+    fill=(255, 255, 255),
+) -> None:
+    for idx, line in enumerate(lines[:4]):
+        y = start_y + idx * line_height
+        bbox = draw.textbbox((0, 0), line, font=font)
+        x = center_x - (bbox[2] - bbox[0]) // 2
+        draw.text((x + 4, y + 4), line, font=font, fill=(0, 0, 0, 230))
+        draw.text((x, y), line, font=font, fill=fill)
+
+
+def _apply_bottom_center_scrim(canvas: Image.Image) -> Image.Image:
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    h = canvas.height
+    # Darken the middle-to-lower safe zone so text pops on both Reels (9:16) and Profile grid (3:4 / 1:1).
+    for y in range(int(h * 0.28), int(h * 0.85)):
+        progress = (y - h * 0.28) / (h * 0.57)
+        peak = 1.0 - abs(progress - 0.58) * 1.4
+        alpha = max(35, min(205, int(205 * max(0.2, peak))))
+        odraw.line([(0, y), (canvas.width, y)], fill=(6, 10, 20, alpha))
+    return Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+
+
+def render_instagram_cover(
+    video_path: Path,
+    headline: str,
+    kicker: str,
+    destination: Path,
+) -> Path:
+    """Create a 1080x1920 vertical Instagram Reels cover with text centered inside the grid safe zone."""
+    raw_frame_path = destination.with_suffix(".ig_frame.jpg")
+    extract_frame(video_path, raw_frame_path)
+
+    try:
+        frame = Image.open(raw_frame_path).convert("RGB")
+        fw, fh = frame.size
+        target_w, target_h = 1080, 1920
+
+        if fw > fh:
+            # Landscape video: blurred backdrop + crisp 16:9 preview inside upper-center safe zone.
+            bg = ImageOps.fit(frame, (target_w, target_h), method=Image.Resampling.LANCZOS)
+            bg = bg.filter(ImageFilter.GaussianBlur(radius=28))
+            bg = ImageEnhance.Brightness(bg).enhance(0.45)
+            inset_w = 940
+            inset_h = int(inset_w * (fh / max(1, fw)))
+            inset = ImageOps.fit(frame, (inset_w, inset_h), method=Image.Resampling.LANCZOS)
+            paste_x = (target_w - inset_w) // 2
+            paste_y = 480
+            draw_bg = ImageDraw.Draw(bg)
+            draw_bg.rectangle(
+                (paste_x - 4, paste_y - 4, paste_x + inset_w + 4, paste_y + inset_h + 4),
+                fill=(247, 165, 49),
+            )
+            bg.paste(inset, (paste_x, paste_y))
+            canvas = _apply_bottom_center_scrim(bg)
+        else:
+            base = ImageOps.fit(frame, (target_w, target_h), method=Image.Resampling.LANCZOS)
+            canvas = _apply_bottom_center_scrim(base)
+
+        draw = ImageDraw.Draw(canvas)
+        center_x = target_w // 2
+        text_max_w = 880
+
+        headline_text = _ascii_text(headline, "WATCH THIS STORY")
+        font_size = 82
+        lines: list[str] = []
+        while font_size >= 46:
+            h_font = _font(font_size)
+            lines = _wrap_text(draw, headline_text, h_font, text_max_w)
+            if len(lines) <= 4:
+                break
+            font_size -= 6
+        h_font = _font(font_size)
+        line_height = int(font_size * 1.2)
+        block_h = len(lines[:4]) * line_height
+
+        # Center the pill + headline block cleanly inside y=600..1360 (visible in 1:1, 3:4, and 9:16).
+        kicker_font = _font(32)
+        kicker_text = _ascii_text(kicker, "CHINNI KATHALU 3D")[:32]
+        kb = draw.textbbox((0, 0), kicker_text, font=kicker_font)
+        pill_w = (kb[2] - kb[0]) + 40
+        pill_h = (kb[3] - kb[1]) + 22
+        pill_x = center_x - pill_w // 2
+
+        total_block_h = pill_h + 30 + block_h + 28
+        top_y = max(560, min(920, (target_h - total_block_h) // 2 + 120))
+        draw.rounded_rectangle(
+            (pill_x, top_y, pill_x + pill_w, top_y + pill_h),
+            radius=12,
+            fill=(247, 165, 49),
+        )
+        draw.text((pill_x + 20 - kb[0], top_y + 11 - kb[1]), kicker_text, font=kicker_font, fill=(10, 12, 16))
+
+        headline_y = top_y + pill_h + 30
+        _draw_centered_shadowed_lines(draw, lines, center_x, headline_y, h_font, line_height)
+
+        bar_y = headline_y + block_h + 20
+        draw.rectangle((center_x - 160, bar_y, center_x + 160, bar_y + 8), fill=(247, 165, 49))
+
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        canvas.save(destination, "JPEG", quality=92, optimize=True)
+    finally:
+        if raw_frame_path.exists():
+            raw_frame_path.unlink(missing_ok=True)
+
+    return destination
+    overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
+    odraw = ImageDraw.Draw(overlay)
+    for x in range(width_px):
+        alpha = int(210 * (1.0 - (x / width_px)) ** 1.35)
+        odraw.line([(x, 0), (x, canvas.height)], fill=(6, 10, 20, alpha))
+    return Image.alpha_composite(canvas.convert("RGBA"), overlay).convert("RGB")
+
+
 def _apply_left_scrim(canvas: Image.Image, width_px: int = 860) -> Image.Image:
     overlay = Image.new("RGBA", canvas.size, (0, 0, 0, 0))
     odraw = ImageDraw.Draw(overlay)
@@ -174,7 +302,7 @@ def render_thumbnail(
 
         draw = ImageDraw.Draw(canvas)
         kicker_font = _font(30)
-        kicker_text = kicker.upper()[:36]
+        kicker_text = _ascii_text(kicker, "CHINNI KATHALU 3D")[:36]
         kb = draw.textbbox((0, 0), kicker_text, font=kicker_font)
         pill_w = (kb[2] - kb[0]) + 36
         pill_h = (kb[3] - kb[1]) + 22
@@ -183,9 +311,9 @@ def render_thumbnail(
             radius=10,
             fill=(247, 165, 49),
         )
-        draw.text((text_x + 18, 84), kicker_text, font=kicker_font, fill=(10, 12, 16))
+        draw.text((text_x + 18 - kb[0], 84 - kb[1]), kicker_text, font=kicker_font, fill=(10, 12, 16))
 
-        headline_text = headline.strip().upper() or "WATCH THIS"
+        headline_text = _ascii_text(headline, "WATCH THIS STORY")
         font_size = 86
         lines: list[str] = []
         while font_size >= 48:

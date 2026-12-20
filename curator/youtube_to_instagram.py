@@ -1,12 +1,14 @@
 """Backfill existing YouTube Shorts onto Instagram Reels one by one."""
 
 import argparse
+import re
 import shutil
 import sys
 import time
 
 from .config import Config
 from .history import instagram_synced_youtube_ids, load_history, mark_youtube_instagram_synced
+from .metadata import generate_metadata, sanitize_thumbnail_headline
 from .publish import (
     build_instagram_caption,
     delete_drive_file,
@@ -24,6 +26,7 @@ from .sources import (
     download_video_url,
     normalize_channel_url,
 )
+from .thumbnail import render_instagram_cover
 from .vpn import WireGuardRotator
 
 
@@ -71,6 +74,15 @@ def _download_with_vpn(config: Config, url: str):
                 if _is_youtube_bot_error(exc) and vpn.rotate():
                     continue
                 raise
+
+
+def _cover_headline(config: Config, video) -> str:
+    ascii_words = re.findall(r"[A-Za-z0-9']+", video.original_title or "")
+    if 2 <= len(ascii_words) <= 5:
+        return sanitize_thumbnail_headline(video.original_title)
+    if config.bedrock_token:
+        return generate_metadata(config, video, use_ai=True).thumbnail_headline
+    return sanitize_thumbnail_headline(video.original_title, fallback="WATCH THIS STORY")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -182,33 +194,51 @@ def main(argv: list[str] | None = None) -> int:
                 youtube_video_id=video.video_id,
                 youtube_channel_url=config.ig_youtube_channel_url,
             )
-            cover_url = youtube_thumbnail_url(video.video_id)
+            kicker = config.watermark_text or "Chinni Kathalu 3D"
+            headline = _cover_headline(config, video)
+            ig_cover_path = video.file_path.with_suffix(".ig.jpg")
+            render_instagram_cover(video.file_path, headline, kicker, ig_cover_path)
 
             if args.dry_run:
                 print(f"Title: {video.original_title}")
+                print(f"Cover Headline: {headline} (pill: {kicker})")
                 print(f"Tags ({len(video.tags)}): {', '.join(video.tags)}")
-                print(f"Cover URL: {cover_url or '(video frame fallback)'}")
+                print(f"Rendered Cover: {ig_cover_path}")
                 print("--- INSTAGRAM CAPTION ---")
                 print(caption)
+                ig_cover_path.unlink(missing_ok=True)
                 continue
 
             ig_video_url: str | None = None
+            cover_url: str | None = None
             temp_drive_id: str | None = None
+            temp_cover_drive_id: str | None = None
             existing_drive_id = existing_drive_ids.get(video.video_id)
             if existing_drive_id:
                 try:
                     ig_video_url = make_drive_public_url(config, existing_drive_id)
                 except Exception as exc:
                     print(f"Could not reuse Drive file {existing_drive_id} ({exc}); uploading temporary file.")
-            if not ig_video_url and config.drive_token.exists():
+            if (not ig_video_url or ig_cover_path.exists()) and config.drive_token.exists():
                 folder_id = ensure_folder(config)
-                temp_drive_id = upload_drive(
-                    config,
-                    video.file_path,
-                    folder_id,
-                    remote_name=f"_tmp_ig_{video.video_id}.mp4",
-                )
-                ig_video_url = make_drive_public_url(config, temp_drive_id)
+                if not ig_video_url:
+                    temp_drive_id = upload_drive(
+                        config,
+                        video.file_path,
+                        folder_id,
+                        remote_name=f"_tmp_ig_{video.video_id}.mp4",
+                    )
+                    ig_video_url = make_drive_public_url(config, temp_drive_id)
+                if ig_cover_path.exists():
+                    temp_cover_drive_id = upload_drive(
+                        config,
+                        ig_cover_path,
+                        folder_id,
+                        remote_name=f"_tmp_ig_cover_{video.video_id}.jpg",
+                    )
+                    cover_url = make_drive_public_url(config, temp_cover_drive_id)
+            if not cover_url:
+                cover_url = youtube_thumbnail_url(video.video_id)
 
             try:
                 media_id, permalink = upload_instagram_reel(
@@ -219,11 +249,13 @@ def main(argv: list[str] | None = None) -> int:
                     cover_url=cover_url,
                 )
             finally:
-                if temp_drive_id:
-                    try:
-                        delete_drive_file(config, temp_drive_id)
-                    except Exception as exc:
-                        print(f"Warning: could not delete temp Drive file {temp_drive_id}: {exc}")
+                ig_cover_path.unlink(missing_ok=True)
+                for tmp_id in (temp_drive_id, temp_cover_drive_id):
+                    if tmp_id:
+                        try:
+                            delete_drive_file(config, tmp_id)
+                        except Exception as exc:
+                            print(f"Warning: could not delete temp Drive file {tmp_id}: {exc}")
             mark_youtube_instagram_synced(
                 config.history_path,
                 config.ig_backfill_history_path,

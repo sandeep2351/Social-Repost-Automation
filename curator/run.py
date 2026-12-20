@@ -21,6 +21,7 @@ from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
 from .publish import (
     build_instagram_caption,
+    delete_drive_file,
     ensure_folder,
     make_drive_public_url,
     upload_drive,
@@ -37,7 +38,7 @@ from .sources import (
     load_channels,
     pick_and_download,
 )
-from .thumbnail import render_thumbnail
+from .thumbnail import render_instagram_cover, render_thumbnail
 from .vpn import WireGuardRotator
 from .watermark import apply_watermark
 
@@ -359,9 +360,15 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Thumbnail headline: {metadata.thumbnail_headline}")
 
             thumb_path = video.file_path.with_suffix(".thumb.jpg")
-            kicker = f"{video.platform} · {video.channel_name}"
+            kicker = config.watermark_text or "Chinni Kathalu 3D"
             render_thumbnail(video.file_path, metadata.thumbnail_headline, kicker, thumb_path)
             print(f"Thumbnail rendered: {thumb_path}")
+            ig_cover_path = video.file_path.with_suffix(".ig.jpg")
+            if config.post_to_instagram:
+                render_instagram_cover(
+                    video.file_path, metadata.thumbnail_headline, kicker, ig_cover_path
+                )
+                print(f"Instagram vertical cover rendered: {ig_cover_path}")
 
             if args.dry_run:
                 print("\n--- DRY RUN DESCRIPTION ---")
@@ -400,6 +407,7 @@ def main(argv: list[str] | None = None) -> int:
             instagram_media_id: str | None = None
             ig_error: Exception | None = None
             if config.post_to_instagram:
+                temp_ig_cover_id: str | None = None
                 try:
                     ig_caption = build_instagram_caption(
                         title=metadata.title,
@@ -415,7 +423,19 @@ def main(argv: list[str] | None = None) -> int:
                             ig_video_url = make_drive_public_url(config, drive_video_id)
                         except Exception as exc:
                             print(f"Could not make Drive video public ({exc}); falling back to resumable upload.")
-                    if drive_thumb_id:
+                    if ig_cover_path.exists() and config.drive_token.exists():
+                        try:
+                            ig_folder_id = ensure_folder(config)
+                            temp_ig_cover_id = upload_drive(
+                                config,
+                                ig_cover_path,
+                                ig_folder_id,
+                                remote_name=f"_tmp_ig_cover_{date_stamp}_{base_name}.jpg",
+                            )
+                            cover_url = make_drive_public_url(config, temp_ig_cover_id)
+                        except Exception as exc:
+                            print(f"Could not upload vertical Instagram cover ({exc}); checking fallbacks.")
+                    if not cover_url and drive_thumb_id:
                         try:
                             cover_url = make_drive_public_url(config, drive_thumb_id)
                         except Exception as exc:
@@ -432,6 +452,13 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"Uploaded to Instagram: {ig_permalink or instagram_media_id}")
                 except Exception as exc:
                     ig_error = exc
+                finally:
+                    if temp_ig_cover_id:
+                        try:
+                            delete_drive_file(config, temp_ig_cover_id)
+                        except Exception:
+                            pass
+                    ig_cover_path.unlink(missing_ok=True)
 
             record_post(
                 config.history_path,

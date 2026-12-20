@@ -121,6 +121,16 @@ def _parse_json_object(raw: str) -> dict:
     return json.loads(cleaned)
 
 
+def sanitize_thumbnail_headline(raw: str, fallback: str = "WATCH THIS STORY") -> str:
+    """Keep only ASCII characters supported by thumbnail fonts so glyphs never render as boxes."""
+    cleaned = re.sub(r"[^A-Za-z0-9\s!?.,'&-]+", " ", raw or "")
+    words = cleaned.split()[:5]
+    text = " ".join(words).upper().strip()
+    if len(re.sub(r"[^A-Za-z0-9]", "", text)) < 2:
+        return fallback
+    return text[:45]
+
+
 def _fallback_metadata(video: DownloadedVideo) -> VideoMetadata:
     base_title = (video.original_title or f"{video.channel_name} Highlight").strip()
     base_title = re.sub(r"\s+", " ", base_title)[:95]
@@ -128,8 +138,7 @@ def _fallback_metadata(video: DownloadedVideo) -> VideoMetadata:
     if len(summary) > 400:
         summary = summary[:397].rstrip() + "..."
     description = summary
-    headline_words = re.sub(r"[^a-zA-Z0-9\s!?'-]", "", base_title).split()[:5]
-    headline = " ".join(headline_words).upper() or "WATCH THIS NOW"
+    headline = sanitize_thumbnail_headline(base_title, fallback="WATCH THIS STORY")
     tags = video.tags[:10] if video.tags else ["shorts", "stories", "viral"]
     return VideoMetadata(
         title=base_title,
@@ -162,7 +171,7 @@ Return ONLY a JSON object with keys:
 - "title": catchy, accurate YouTube title (max 85 characters; {"include #Shorts at end" if is_short else "no hashtags in title"})
 - "description": 2-3 clear sentences describing what viewers will see, plus 3-5 relevant hashtags at the end of the paragraph (do NOT write the credit block; it will be appended automatically)
 - "tags": list of 6 to 10 short search keywords
-- "thumbnail_headline": 3 to 5 punchy uppercase words for the thumbnail overlay (never duplicate the full title verbatim; highlight the hook)
+- "thumbnail_headline": 3 to 5 punchy uppercase English words ONLY (ASCII letters/numbers only, never Telugu or emojis; never duplicate the full title verbatim; highlight the hook)
 """
     try:
         raw_reply, model_used = _ask_bedrock(config, prompt)
@@ -171,7 +180,7 @@ Return ONLY a JSON object with keys:
         body_desc = str(data.get("description") or "").strip()
         tags_raw = data.get("tags") or []
         tags = [str(t).strip() for t in tags_raw if isinstance(t, str) and t.strip()][:12]
-        headline = re.sub(r"\s+", " ", str(data.get("thumbnail_headline") or "")).strip()[:45]
+        raw_headline = re.sub(r"\s+", " ", str(data.get("thumbnail_headline") or "")).strip()
 
         fallback = _fallback_metadata(video)
         if not title:
@@ -180,8 +189,7 @@ Return ONLY a JSON object with keys:
             body_desc = video.original_description[:300] or title
         if not tags:
             tags = fallback.tags
-        if not headline:
-            headline = fallback.thumbnail_headline
+        headline = sanitize_thumbnail_headline(raw_headline, fallback=fallback.thumbnail_headline)
 
         full_description = body_desc
         return VideoMetadata(

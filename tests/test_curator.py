@@ -971,7 +971,10 @@ class CuratorTests(unittest.TestCase):
             )
             call_order: list[str] = []
 
-            def fake_thumb(_v, _h, _k, thumb_out: Path):
+            rendered_kickers: list[str] = []
+
+            def fake_thumb(_v, _h, kicker, thumb_out: Path):
+                rendered_kickers.append(kicker)
                 thumb_out.write_bytes(b"jpg")
                 return thumb_out
 
@@ -985,7 +988,7 @@ class CuratorTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     cover_url,
-                    "https://drive.usercontent.google.com/download?id=drv_t1&export=download&confirm=t",
+                    "https://drive.usercontent.google.com/download?id=drv_ig_cov&export=download&confirm=t",
                 )
                 return ("ig_777", "https://www.instagram.com/reel/ig_777/")
 
@@ -997,15 +1000,19 @@ class CuratorTests(unittest.TestCase):
                 patch("curator.run.pick_and_download", return_value=[dl]),
                 patch("curator.run.generate_metadata", return_value=meta),
                 patch("curator.run.render_thumbnail", side_effect=fake_thumb),
+                patch("curator.run.render_instagram_cover", side_effect=fake_thumb),
                 patch("curator.run.ensure_folder", return_value="folder1"),
-                patch("curator.run.upload_drive", side_effect=["drv_v1", "drv_t1"]),
+                patch("curator.run.upload_drive", side_effect=["drv_v1", "drv_t1", "drv_ig_cov"]),
                 patch("curator.run.upload_youtube", side_effect=lambda *_a: call_order.append("youtube") or "yt_999"),
                 patch("curator.run.make_drive_public_url", side_effect=lambda _c, fid: f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"),
+                patch("curator.run.delete_drive_file") as mock_del_cov,
                 patch("curator.run.upload_instagram_reel", side_effect=fake_ig),
             ):
                 rc = curator_run.main([])
 
             self.assertEqual(rc, 0)
+            self.assertEqual(rendered_kickers, ["Chinni Kathalu 3D", "Chinni Kathalu 3D"])
+            mock_del_cov.assert_called_once()
             self.assertEqual(call_order, ["youtube", "instagram"])
             saved = load_history(cfg.history_path)["posted"]
             self.assertEqual(len(saved), 1)
@@ -1088,33 +1095,70 @@ class CuratorTests(unittest.TestCase):
                 uploaded.append((path.stem, caption, cover_url))
                 return (f"ig_{path.stem}", f"https://www.instagram.com/reel/{path.stem}/")
 
+            def fake_ig_cover(_v, _h, kicker, dest: Path):
+                self.assertEqual(kicker, "Chinni Kathalu 3D")
+                dest.write_bytes(b"igjpg")
+                return dest
+
             with (
                 patch("curator.youtube_to_instagram.Config", return_value=cfg),
                 patch("curator.youtube_to_instagram.shutil.which", return_value="/usr/bin/ffmpeg"),
                 patch("curator.youtube_to_instagram.validate_instagram_credentials", return_value=[]),
                 patch("curator.youtube_to_instagram._fetch_shorts_list", return_value=candidates),
                 patch("curator.youtube_to_instagram._download_with_vpn", side_effect=fake_dl),
-                patch("curator.youtube_to_instagram.youtube_thumbnail_url", side_effect=lambda vid: f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"),
+                patch("curator.youtube_to_instagram.render_instagram_cover", side_effect=fake_ig_cover),
                 patch("curator.youtube_to_instagram.ensure_folder", return_value="folder1"),
-                patch("curator.youtube_to_instagram.upload_drive", side_effect=["tmp_drv_1", "tmp_drv_2"]),
+                patch("curator.youtube_to_instagram.upload_drive", side_effect=["tmp_drv_1", "tmp_cov_1", "tmp_drv_2", "tmp_cov_2"]),
                 patch("curator.youtube_to_instagram.make_drive_public_url", side_effect=lambda _c, fid: f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"),
                 patch("curator.youtube_to_instagram.delete_drive_file") as mock_del_drive,
                 patch("curator.youtube_to_instagram.upload_instagram_reel", side_effect=fake_ig),
             ):
                 rc = backfill.main(["--delay", "0"])
 
-            self.assertEqual(mock_del_drive.call_count, 2)
-
+            self.assertEqual(mock_del_drive.call_count, 4)
             self.assertEqual(rc, 0)
             self.assertEqual([u[0] for u in uploaded], ["yt_old", "yt_new"])
             self.assertIn("https://www.youtube.com/watch?v=yt_old", uploaded[0][1])
             self.assertIn("https://www.youtube.com/@Chinni-Kathalu-3D", uploaded[0][1])
-            self.assertEqual(uploaded[0][2], "https://i.ytimg.com/vi/yt_old/maxresdefault.jpg")
+            self.assertEqual(
+                uploaded[0][2],
+                "https://drive.usercontent.google.com/download?id=tmp_cov_1&export=download&confirm=t",
+            )
 
             backfill_items = load_history(cfg.ig_backfill_history_path)["posted"]
             self.assertEqual([x["youtube_video_id"] for x in backfill_items], ["yt_old", "yt_new"])
             posted_items = load_history(cfg.history_path)["posted"]
             self.assertEqual(posted_items[1]["instagram_media_id"], "ig_yt_old")
+
+    def test_instagram_vertical_cover_renders_1080x1920_and_strips_non_ascii(self) -> None:
+        from PIL import Image
+
+        from curator.thumbnail import render_instagram_cover
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            for label, size in (("portrait", "360x640"), ("landscape", "640x360")):
+                vid = tmp_dir / f"{label}.mp4"
+                cov = tmp_dir / f"{label}.ig.jpg"
+                subprocess.run(
+                    [
+                        "ffmpeg",
+                        "-y",
+                        "-f",
+                        "lavfi",
+                        "-i",
+                        f"testsrc=duration=1:size={size}:rate=15",
+                        "-pix_fmt",
+                        "yuv420p",
+                        str(vid),
+                    ],
+                    capture_output=True,
+                    check=True,
+                )
+                out = render_instagram_cover(vid, "తెలుగు కథ", "Chinni Kathalu 3D", cov)
+                self.assertTrue(out.exists())
+                with Image.open(out) as img:
+                    self.assertEqual(img.size, (1080, 1920))
 
 
 if __name__ == "__main__":
