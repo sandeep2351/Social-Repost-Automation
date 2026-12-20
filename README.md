@@ -58,10 +58,17 @@ Verify configuration and test without uploading:
 .venv/bin/python -m curator.run --dry-run
 ```
 
-Run a real upload manually (defaults to `YOUTUBE_PRIVACY=public`):
+Run a real upload manually (defaults to `YOUTUBE_PRIVACY=public`, and automatically cross-posts to Instagram Reels if `IG_USER_ID` + `IG_ACCESS_TOKEN` are set):
 
 ```bash
 .venv/bin/python -m curator.run
+```
+
+Backfill existing Shorts from your YouTube channel to Instagram Reels one by one (with the same description, tags, thumbnail, and YouTube links):
+
+```bash
+.venv/bin/python -m curator.youtube_to_instagram --dry-run --limit 3
+.venv/bin/python -m curator.youtube_to_instagram --limit 5
 ```
 
 ## 3. GitHub Actions Daily Schedule
@@ -92,3 +99,8 @@ Add these repository **Secrets** in GitHub (**Settings → Secrets and variables
 | `YT_COOKIES_TXT` | Recommended | Netscape `cookies.txt` for YouTube exported from an Incognito/dedicated session |
 | `YT_PROXY` | Optional | HTTP/SOCKS5 proxy URL (`http://...` or `socks5://...`) for `yt-dlp` on GitHub runners |
 | `WG_CONFIGS` | Optional | Multiple WireGuard `.conf` profiles (JSON or `---`-separated) for automatic VPN IP rotation when YouTube blocks an IP |
+| `IG_USER_ID` | Optional | Numeric Instagram Professional account ID for automated Reels publishing |
+| `IG_ACCESS_TOKEN` | Optional | Meta Graph API token (`instagram_basic`, `instagram_content_publish`) |
+| `POST_TO_INSTAGRAM` | Optional | `yes`/`no` (auto-enabled when `IG_USER_ID` and `IG_ACCESS_TOKEN` are set) |
+| `IG_SHARE_TO_FEED` | Optional | `yes` (default) or `no` to share Reels to the main profile grid |
+| `IG_YOUTUBE_CHANNEL_URL` | Optional | YouTube channel URL appended to Instagram Reel captions |

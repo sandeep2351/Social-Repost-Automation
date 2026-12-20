@@ -19,7 +19,16 @@ from .config import PROJECT_ROOT, Config
 from .google_auth import connect_all, validate_credentials
 from .history import posted_keys, recent_platform_counts, record_post
 from .metadata import generate_metadata
-from .publish import ensure_folder, upload_drive, upload_youtube
+from .publish import (
+    build_instagram_caption,
+    ensure_folder,
+    make_drive_public_url,
+    upload_drive,
+    upload_instagram_reel,
+    upload_youtube,
+    validate_instagram_credentials,
+    youtube_thumbnail_url,
+)
 from .schedule import install as install_schedule, remove as remove_schedule
 from .sources import (
     _is_youtube_bot_error,
@@ -203,6 +212,10 @@ def _run_check(config: Config) -> int:
     print(f"- Drive token: {config.drive_token} ({'exists' if config.drive_token.exists() else 'MISSING'})")
     print(f"- Post to Drive: {config.post_to_drive}")
     print(f"- Post to YouTube: {config.post_to_youtube} (privacy={config.youtube_privacy})")
+    print(
+        f"- Post to Instagram: {config.post_to_instagram} "
+        f"(user_id={config.ig_user_id or 'unset'}, share_to_feed={config.ig_share_to_feed})"
+    )
     wm_status = f"{config.watermark_text} ({config.watermark_position})" if config.add_watermark and config.watermark_text else "disabled"
     print(f"- Watermark overlay: {wm_status}")
 
@@ -220,7 +233,10 @@ def _run_check(config: Config) -> int:
         print(f"- Channels error: {exc}")
         return 1
 
-    gaps = config.missing(need_google=config.post_to_drive or config.post_to_youtube)
+    gaps = config.missing(
+        need_google=config.post_to_drive or config.post_to_youtube,
+        need_instagram=config.post_to_instagram,
+    )
     if gaps:
         print("Configuration gaps:")
         for gap in gaps:
@@ -274,7 +290,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     need_google = (not args.dry_run) and (config.post_to_drive or config.post_to_youtube)
-    gaps = config.missing(need_google=need_google)
+    need_instagram = (not args.dry_run) and config.post_to_instagram
+    gaps = config.missing(need_google=need_google, need_instagram=need_instagram)
     if gaps:
         for gap in gaps:
             print(f"Error: {gap}", file=sys.stderr)
@@ -283,6 +300,12 @@ def main(argv: list[str] | None = None) -> int:
         auth_errors = validate_credentials(config)
         if auth_errors:
             for err in auth_errors:
+                print(f"Error: {err}", file=sys.stderr)
+            return 1
+    if need_instagram:
+        ig_errors = validate_instagram_credentials(config)
+        if ig_errors:
+            for err in ig_errors:
                 print(f"Error: {err}", file=sys.stderr)
             return 1
 
@@ -374,6 +397,35 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"Uploaded to YouTube: https://www.youtube.com/watch?v={youtube_video_id}")
 
             part_keys = video.part_keys or [video.history_key]
+            instagram_media_id: str | None = None
+            ig_error: Exception | None = None
+            if config.post_to_instagram:
+                try:
+                    ig_caption = build_instagram_caption(
+                        title=metadata.title,
+                        description=metadata.description,
+                        tags=metadata.tags,
+                        youtube_video_id=youtube_video_id,
+                        youtube_channel_url=config.ig_youtube_channel_url,
+                    )
+                    cover_url: str | None = None
+                    if drive_thumb_id:
+                        try:
+                            cover_url = make_drive_public_url(config, drive_thumb_id)
+                        except Exception as exc:
+                            print(f"Could not make Drive thumbnail public ({exc}); checking YouTube thumbnail.")
+                    if not cover_url and youtube_video_id:
+                        cover_url = youtube_thumbnail_url(youtube_video_id)
+                    instagram_media_id, ig_permalink = upload_instagram_reel(
+                        config,
+                        video.file_path,
+                        ig_caption,
+                        cover_url=cover_url,
+                    )
+                    print(f"Uploaded to Instagram: {ig_permalink or instagram_media_id}")
+                except Exception as exc:
+                    ig_error = exc
+
             record_post(
                 config.history_path,
                 key=video.history_key,
@@ -384,10 +436,13 @@ def main(argv: list[str] | None = None) -> int:
                 drive_video_id=drive_video_id,
                 drive_thumb_id=drive_thumb_id,
                 youtube_video_id=youtube_video_id,
+                instagram_media_id=instagram_media_id,
                 part_keys=part_keys,
             )
             known_keys.update(part_keys)
             print(f"Recorded {', '.join(part_keys)} in {config.history_path}")
+            if ig_error is not None:
+                raise ig_error
     return 0
 
 

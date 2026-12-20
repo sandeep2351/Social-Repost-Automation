@@ -79,6 +79,11 @@ jobs:
           PIXMIND_ENGINE: ${{ secrets.PIXMIND_ENGINE }}
           PIXMIND_DEFAULT_REGIONS: ${{ secrets.PIXMIND_DEFAULT_REGIONS }}
           PUBLIC_BASE_URL: ${{ secrets.PUBLIC_BASE_URL }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          POST_TO_INSTAGRAM: ${{ secrets.POST_TO_INSTAGRAM }}
+          IG_SHARE_TO_FEED: ${{ secrets.IG_SHARE_TO_FEED }}
+          IG_YOUTUBE_CHANNEL_URL: ${{ secrets.IG_YOUTUBE_CHANNEL_URL }}
         run: |
           python - << 'PY'
           import os
@@ -156,6 +161,11 @@ jobs:
               "PIXMIND_ENGINE",
               "PIXMIND_DEFAULT_REGIONS",
               "PUBLIC_BASE_URL",
+              "IG_USER_ID",
+              "IG_ACCESS_TOKEN",
+              "POST_TO_INSTAGRAM",
+              "IG_SHARE_TO_FEED",
+              "IG_YOUTUBE_CHANNEL_URL",
           ):
               val = os.environ.get(key, "").strip()
               if val:
@@ -186,7 +196,7 @@ jobs:
           fi
 
       - name: Save posted history so videos are never duplicated
-        if: ${{ inputs.dry_run != 'true' }}
+        if: ${{ !cancelled() && inputs.dry_run != 'true' }}
         run: |
           git config user.name "Social Curator Schedule"
           git config user.email "actions@users.noreply.github.com"

@@ -60,6 +60,11 @@ for path in sys.argv[1:]:
         "PIXMIND_ENGINE",
         "PIXMIND_DEFAULT_REGIONS",
         "PUBLIC_BASE_URL",
+        "IG_USER_ID",
+        "IG_ACCESS_TOKEN",
+        "POST_TO_INSTAGRAM",
+        "IG_SHARE_TO_FEED",
+        "IG_YOUTUBE_CHANNEL_URL",
     ):
         val = vals.get(key, "").strip()
         if val:

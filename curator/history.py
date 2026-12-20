@@ -60,6 +60,7 @@ def record_post(
     drive_video_id: str | None,
     drive_thumb_id: str | None,
     youtube_video_id: str | None,
+    instagram_media_id: str | None = None,
     part_keys: list[str] | None = None,
 ) -> None:
     data = load_history(path)
@@ -74,8 +75,64 @@ def record_post(
         "youtube_video_id": youtube_video_id,
         "posted_at": datetime.now(timezone.utc).isoformat(),
     }
+    if instagram_media_id:
+        entry["instagram_media_id"] = instagram_media_id
     if part_keys and len(part_keys) > 1:
         entry["part_keys"] = part_keys
     data["posted"].append(entry)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+
+
+def instagram_synced_youtube_ids(
+    posted_history_path: Path,
+    backfill_history_path: Path | None = None,
+) -> set[str]:
+    """Return YouTube video IDs that have already been published to Instagram."""
+    synced: set[str] = set()
+    for item in load_history(posted_history_path)["posted"]:
+        if isinstance(item, dict) and item.get("youtube_video_id") and item.get("instagram_media_id"):
+            synced.add(str(item["youtube_video_id"]).strip())
+    if backfill_history_path is not None:
+        for item in load_history(backfill_history_path)["posted"]:
+            if isinstance(item, dict) and item.get("youtube_video_id") and item.get("instagram_media_id"):
+                synced.add(str(item["youtube_video_id"]).strip())
+    return synced
+
+
+def mark_youtube_instagram_synced(
+    posted_history_path: Path,
+    backfill_history_path: Path,
+    *,
+    youtube_video_id: str,
+    instagram_media_id: str,
+    title: str,
+    youtube_url: str,
+    permalink: str | None = None,
+) -> None:
+    """Record a YouTube -> Instagram sync in backfill history and update posted_history if present."""
+    posted_data = load_history(posted_history_path)
+    updated_posted = False
+    for item in posted_data["posted"]:
+        if isinstance(item, dict) and item.get("youtube_video_id") == youtube_video_id:
+            item["instagram_media_id"] = instagram_media_id
+            if permalink:
+                item["instagram_permalink"] = permalink
+            updated_posted = True
+    if updated_posted:
+        posted_history_path.parent.mkdir(parents=True, exist_ok=True)
+        posted_history_path.write_text(json.dumps(posted_data, indent=2) + "\n", encoding="utf-8")
+
+    backfill_data = load_history(backfill_history_path)
+    backfill_data["posted"].append(
+        {
+            "youtube_video_id": youtube_video_id,
+            "youtube_url": youtube_url,
+            "title": title,
+            "instagram_media_id": instagram_media_id,
+            "instagram_permalink": permalink,
+            "posted_at": datetime.now(timezone.utc).isoformat(),
+        }
+    )
+    backfill_history_path.parent.mkdir(parents=True, exist_ok=True)
+    backfill_history_path.write_text(json.dumps(backfill_data, indent=2) + "\n", encoding="utf-8")

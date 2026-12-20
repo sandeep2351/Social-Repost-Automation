@@ -809,6 +809,286 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual(rc, 1)
             mock_download.assert_not_called()
 
+    def test_build_instagram_caption_includes_links_tags_and_limit(self) -> None:
+        from curator.publish import IG_CAPTION_MAX_LEN, build_instagram_caption
+
+        caption = build_instagram_caption(
+            title="Oil Lamp Twist",
+            description="A gripping story.\n\n#Stories #Twist",
+            tags=["Stories", "Telugu Shorts", "Mystery"],
+            youtube_video_id="abc123XYZ00",
+            youtube_channel_url="https://www.youtube.com/@Chinni-Kathalu-3D",
+        )
+        self.assertIn("Oil Lamp Twist", caption)
+        self.assertIn("A gripping story.", caption)
+        self.assertIn("Watch on YouTube: https://www.youtube.com/watch?v=abc123XYZ00", caption)
+        self.assertIn("YouTube Channel: https://www.youtube.com/@Chinni-Kathalu-3D", caption)
+        self.assertIn("#TeluguShorts", caption)
+        self.assertIn("#Mystery", caption)
+        self.assertEqual(caption.lower().count("#stories"), 1)
+
+        long_caption = build_instagram_caption(
+            title="Title",
+            description="x" * 3000,
+            tags=["tag1"],
+            youtube_video_id="abc123XYZ00",
+            youtube_channel_url="https://www.youtube.com/@Chinni-Kathalu-3D",
+        )
+        self.assertLessEqual(len(long_caption), IG_CAPTION_MAX_LEN)
+        self.assertIn("https://www.youtube.com/watch?v=abc123XYZ00", long_caption)
+
+    def test_upload_instagram_reel_resumable_and_cover_fallback(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from curator.publish import upload_instagram_reel
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vid = Path(tmp) / "reel.mp4"
+            vid.write_bytes(b"fake-mp4-bytes")
+
+            cfg = Config()
+            cfg.ig_user_id = "17841400000000000"
+            cfg.ig_access_token = "tok123"
+            cfg.ig_share_to_feed = True
+
+            post_calls: list[tuple[str, dict]] = []
+
+            def fake_post(url, **kwargs):
+                resp = MagicMock()
+                if url.endswith("/media"):
+                    data = kwargs.get("data") or {}
+                    post_calls.append(("media", dict(data)))
+                    if "cover_url" in data:
+                        resp.status_code = 400
+                        resp.text = "cover fetch failed"
+                    else:
+                        resp.status_code = 200
+                        resp.json.return_value = {
+                            "id": "cont_1",
+                            "uri": "https://rupload.facebook.com/ig-api-upload/v21.0/cont_1",
+                        }
+                    return resp
+                if "rupload.facebook.com" in url:
+                    post_calls.append(("rupload", dict(kwargs.get("headers") or {})))
+                    resp.status_code = 200
+                    return resp
+                if url.endswith("/media_publish"):
+                    post_calls.append(("publish", dict(kwargs.get("data") or {})))
+                    resp.status_code = 200
+                    resp.json.return_value = {"id": "ig_media_99"}
+                    return resp
+                raise AssertionError(f"Unexpected POST {url}")
+
+            def fake_get(url, **kwargs):
+                resp = MagicMock()
+                resp.status_code = 200
+                if url.endswith("/cont_1"):
+                    resp.json.return_value = {"status_code": "FINISHED"}
+                elif url.endswith("/ig_media_99"):
+                    resp.json.return_value = {"permalink": "https://www.instagram.com/reel/XYZ/"}
+                return resp
+
+            with (
+                patch("curator.publish._ensure_reel_compatible_mp4", return_value=(vid, False)),
+                patch("curator.publish.requests.post", side_effect=fake_post),
+                patch("curator.publish.requests.get", side_effect=fake_get),
+            ):
+                media_id, permalink = upload_instagram_reel(
+                    cfg,
+                    vid,
+                    "Caption",
+                    cover_url="https://example.com/thumb.jpg",
+                )
+
+            self.assertEqual(media_id, "ig_media_99")
+            self.assertEqual(permalink, "https://www.instagram.com/reel/XYZ/")
+            self.assertEqual([c[0] for c in post_calls], ["media", "media", "rupload", "publish"])
+            self.assertIn("cover_url", post_calls[0][1])
+            self.assertNotIn("cover_url", post_calls[1][1])
+            self.assertEqual(post_calls[1][1]["thumb_offset"], "1000")
+
+    def test_main_publishes_instagram_after_youtube_and_records_history(self) -> None:
+        from unittest.mock import patch
+
+        from curator import run as curator_run
+        from curator.history import load_history
+        from curator.metadata import VideoMetadata
+        from curator.sources import DownloadedVideo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            vid = tmp_dir / "clip.mp4"
+            vid.write_bytes(b"video")
+
+            cfg = Config()
+            cfg.state_dir = tmp_dir / "state"
+            cfg.history_path = cfg.state_dir / "posted_history.json"
+            cfg.client_secret = tmp_dir / "client_secret.json"
+            cfg.drive_token = tmp_dir / "drive_token.json"
+            cfg.youtube_token = tmp_dir / "youtube_token.json"
+            for p in (cfg.client_secret, cfg.drive_token, cfg.youtube_token):
+                p.write_text("{}", encoding="utf-8")
+            cfg.post_to_drive = True
+            cfg.post_to_youtube = True
+            cfg.post_to_instagram = True
+            cfg.add_watermark = False
+            cfg.ig_user_id = "17841400000000000"
+            cfg.ig_access_token = "tok123"
+            cfg.ig_youtube_channel_url = "https://www.youtube.com/@Chinni-Kathalu-3D"
+
+            dl = DownloadedVideo(
+                platform="youtube",
+                video_id="src123",
+                source_url="https://www.youtube.com/watch?v=src123",
+                channel_name="Demo Channel",
+                channel_url="https://www.youtube.com/@demo/shorts",
+                niche="stories",
+                original_title="Demo",
+                original_description="Desc",
+                uploader="Demo",
+                duration=30.0,
+                tags=["Story", "Telugu"],
+                file_path=vid,
+            )
+            meta = VideoMetadata(
+                title="Curated Title",
+                description="Curated desc\n\n--- Source Credit ---",
+                tags=["Story", "Telugu"],
+                thumbnail_headline="HOOK LINE",
+                model_used="test",
+            )
+            call_order: list[str] = []
+
+            def fake_thumb(_v, _h, _k, thumb_out: Path):
+                thumb_out.write_bytes(b"jpg")
+                return thumb_out
+
+            def fake_ig(_cfg, _path, caption, cover_url=None):
+                call_order.append("instagram")
+                self.assertIn("https://www.youtube.com/watch?v=yt_999", caption)
+                self.assertIn("https://www.youtube.com/@Chinni-Kathalu-3D", caption)
+                self.assertEqual(cover_url, "https://drive.google.com/uc?export=download&id=drv_t1")
+                return ("ig_777", "https://www.instagram.com/reel/ig_777/")
+
+            with (
+                patch("curator.run.Config", return_value=cfg),
+                patch("curator.run.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("curator.run.validate_credentials", return_value=[]),
+                patch("curator.run.validate_instagram_credentials", return_value=[]),
+                patch("curator.run.pick_and_download", return_value=[dl]),
+                patch("curator.run.generate_metadata", return_value=meta),
+                patch("curator.run.render_thumbnail", side_effect=fake_thumb),
+                patch("curator.run.ensure_folder", return_value="folder1"),
+                patch("curator.run.upload_drive", side_effect=["drv_v1", "drv_t1"]),
+                patch("curator.run.upload_youtube", side_effect=lambda *_a: call_order.append("youtube") or "yt_999"),
+                patch("curator.run.make_drive_public_url", return_value="https://drive.google.com/uc?export=download&id=drv_t1"),
+                patch("curator.run.upload_instagram_reel", side_effect=fake_ig),
+            ):
+                rc = curator_run.main([])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual(call_order, ["youtube", "instagram"])
+            saved = load_history(cfg.history_path)["posted"]
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]["youtube_video_id"], "yt_999")
+            self.assertEqual(saved[0]["instagram_media_id"], "ig_777")
+
+    def test_youtube_to_instagram_backfill_skips_synced_and_publishes_oldest_first(self) -> None:
+        from unittest.mock import patch
+
+        from curator import youtube_to_instagram as backfill
+        from curator.history import load_history, record_post
+        from curator.sources import CandidateVideo, ChannelSource, DownloadedVideo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = Config()
+            cfg.state_dir = tmp_dir / "state"
+            cfg.history_path = cfg.state_dir / "posted_history.json"
+            cfg.ig_backfill_history_path = cfg.state_dir / "ig_backfill_history.json"
+            cfg.ig_user_id = "17841400000000000"
+            cfg.ig_access_token = "tok123"
+            cfg.ig_youtube_channel_url = "https://www.youtube.com/@Chinni-Kathalu-3D"
+
+            record_post(
+                cfg.history_path,
+                key="youtube:src_done",
+                platform="youtube",
+                channel_name="Ch",
+                source_url="https://www.youtube.com/watch?v=src_done",
+                title="Already Synced",
+                drive_video_id=None,
+                drive_thumb_id=None,
+                youtube_video_id="yt_done",
+                instagram_media_id="ig_existing",
+            )
+            record_post(
+                cfg.history_path,
+                key="youtube:src_pending",
+                platform="youtube",
+                channel_name="Ch",
+                source_url="https://www.youtube.com/watch?v=src_pending",
+                title="Needs Sync",
+                drive_video_id=None,
+                drive_thumb_id=None,
+                youtube_video_id="yt_old",
+            )
+
+            ch = ChannelSource(name="Chinni", platform="youtube", url="https://www.youtube.com/@Chinni-Kathalu-3D/shorts")
+            # YouTube returns newest-first: yt_new, yt_done, yt_old
+            candidates = [
+                CandidateVideo(platform="youtube", video_id="yt_new", url="https://www.youtube.com/watch?v=yt_new", title="New", description="", uploader="Chinni", duration=30.0, channel=ch),
+                CandidateVideo(platform="youtube", video_id="yt_done", url="https://www.youtube.com/watch?v=yt_done", title="Done", description="", uploader="Chinni", duration=30.0, channel=ch),
+                CandidateVideo(platform="youtube", video_id="yt_old", url="https://www.youtube.com/watch?v=yt_old", title="Old", description="", uploader="Chinni", duration=30.0, channel=ch),
+            ]
+
+            uploaded: list[tuple[str, str, str | None]] = []
+
+            def fake_dl(_cfg, url):
+                vid_id = url.split("v=")[-1]
+                p = tmp_dir / f"{vid_id}.mp4"
+                p.write_bytes(b"mp4")
+                return DownloadedVideo(
+                    platform="youtube",
+                    video_id=vid_id,
+                    source_url=url,
+                    channel_name="Chinni Kathalu 3D",
+                    channel_url="https://www.youtube.com/@Chinni-Kathalu-3D",
+                    niche="stories",
+                    original_title=f"Title {vid_id}",
+                    original_description=f"Desc {vid_id}",
+                    uploader="Chinni Kathalu 3D",
+                    duration=30.0,
+                    tags=["Telugu", "Shorts"],
+                    file_path=p,
+                )
+
+            def fake_ig(_cfg, path: Path, caption: str, cover_url=None):
+                uploaded.append((path.stem, caption, cover_url))
+                return (f"ig_{path.stem}", f"https://www.instagram.com/reel/{path.stem}/")
+
+            with (
+                patch("curator.youtube_to_instagram.Config", return_value=cfg),
+                patch("curator.youtube_to_instagram.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("curator.youtube_to_instagram.validate_instagram_credentials", return_value=[]),
+                patch("curator.youtube_to_instagram._fetch_shorts_list", return_value=candidates),
+                patch("curator.youtube_to_instagram._download_with_vpn", side_effect=fake_dl),
+                patch("curator.youtube_to_instagram.youtube_thumbnail_url", side_effect=lambda vid: f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"),
+                patch("curator.youtube_to_instagram.upload_instagram_reel", side_effect=fake_ig),
+            ):
+                rc = backfill.main(["--delay", "0"])
+
+            self.assertEqual(rc, 0)
+            self.assertEqual([u[0] for u in uploaded], ["yt_old", "yt_new"])
+            self.assertIn("https://www.youtube.com/watch?v=yt_old", uploaded[0][1])
+            self.assertIn("https://www.youtube.com/@Chinni-Kathalu-3D", uploaded[0][1])
+            self.assertEqual(uploaded[0][2], "https://i.ytimg.com/vi/yt_old/maxresdefault.jpg")
+
+            backfill_items = load_history(cfg.ig_backfill_history_path)["posted"]
+            self.assertEqual([x["youtube_video_id"] for x in backfill_items], ["yt_old", "yt_new"])
+            posted_items = load_history(cfg.history_path)["posted"]
+            self.assertEqual(posted_items[1]["instagram_media_id"], "ig_yt_old")
+
 
 if __name__ == "__main__":
     unittest.main()

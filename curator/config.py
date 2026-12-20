@@ -110,6 +110,20 @@ class Config:
         self.youtube_privacy = os.environ.get("YOUTUBE_PRIVACY", "public").strip().lower()
         self.youtube_category_id = os.environ.get("YOUTUBE_CATEGORY_ID", "22").strip() or "22"
 
+        self.ig_user_id = os.environ.get("IG_USER_ID", "").strip()
+        self.ig_access_token = os.environ.get("IG_ACCESS_TOKEN", "").strip()
+        post_ig_raw = os.environ.get("POST_TO_INSTAGRAM", "").strip().lower()
+        if post_ig_raw:
+            self.post_to_instagram = post_ig_raw in {"1", "yes", "true", "on"}
+        else:
+            self.post_to_instagram = bool(self.ig_user_id and self.ig_access_token)
+        self.ig_share_to_feed = _flag("IG_SHARE_TO_FEED", "yes")
+        self.ig_youtube_channel_url = (
+            os.environ.get("IG_YOUTUBE_CHANNEL_URL", "https://www.youtube.com/@Chinni-Kathalu-3D").strip()
+            or "https://www.youtube.com/@Chinni-Kathalu-3D"
+        )
+        self.ig_graph_version = os.environ.get("IG_GRAPH_VERSION", "v21.0").strip() or "v21.0"
+
         self.add_watermark = _flag("ADD_WATERMARK", "yes")
         self.watermark_text = os.environ.get("WATERMARK_TEXT", "Chinni Kathalu 3D").strip()
         self.watermark_position = (
@@ -135,11 +149,18 @@ class Config:
         self.channels_path = PROJECT_ROOT / "channels.json"
         self.state_dir = PROJECT_ROOT / "state"
         self.history_path = self.state_dir / "posted_history.json"
+        self.ig_backfill_history_path = self.state_dir / "ig_backfill_history.json"
         self.drive_folder_state_path = self.state_dir / "drive_folder_id.txt"
         self.output_dir = PROJECT_ROOT / "output"
         self.logs_dir = PROJECT_ROOT / "logs"
 
-    def missing(self, *, need_google: bool, need_bedrock: bool = False) -> list[str]:
+    def missing(
+        self,
+        *,
+        need_google: bool,
+        need_bedrock: bool = False,
+        need_instagram: bool = False,
+    ) -> list[str]:
         """Return human-readable configuration gaps that block execution."""
         gaps: list[str] = []
         if need_bedrock and not self.bedrock_token:
@@ -154,6 +175,11 @@ class Config:
             gaps.append(
                 f"Drive token missing at {self.drive_token}. Run: python -m curator.run --auth"
             )
+        if need_instagram and self.post_to_instagram:
+            if not self.ig_user_id:
+                gaps.append("IG_USER_ID is empty in .env")
+            if not self.ig_access_token:
+                gaps.append("IG_ACCESS_TOKEN is empty in .env")
         if self.youtube_privacy not in {"private", "unlisted", "public"}:
             gaps.append("YOUTUBE_PRIVACY must be private, unlisted, or public")
         return gaps

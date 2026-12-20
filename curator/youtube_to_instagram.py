@@ -1,0 +1,215 @@
+"""Backfill existing YouTube Shorts onto Instagram Reels one by one."""
+
+import argparse
+import shutil
+import sys
+import time
+
+from .config import Config
+from .history import instagram_synced_youtube_ids, mark_youtube_instagram_synced
+from .publish import (
+    build_instagram_caption,
+    upload_instagram_reel,
+    validate_instagram_credentials,
+    youtube_thumbnail_url,
+)
+from .sources import (
+    ChannelSource,
+    _fetch_youtube_candidates,
+    _is_youtube_bot_error,
+    download_video_url,
+    normalize_channel_url,
+)
+from .vpn import WireGuardRotator
+
+
+def _shorts_channel_url(raw_url: str) -> str:
+    normalized = normalize_channel_url("youtube", raw_url).rstrip("/")
+    lowered = normalized.lower()
+    if any(lowered.endswith(s) for s in ("/shorts", "/videos", "/streams", "/playlists")):
+        return normalized
+    return f"{normalized}/shorts"
+
+
+def _fetch_shorts_list(config: Config, channel_url: str, pool_size: int):
+    channel = ChannelSource(
+        name="Chinni Kathalu 3D",
+        platform="youtube",
+        url=_shorts_channel_url(channel_url),
+        niche="stories",
+        enabled=True,
+    )
+    if not config.wg_configs:
+        return _fetch_youtube_candidates(config, channel, pool_size=pool_size, max_duration=0)
+
+    with WireGuardRotator(config.wg_configs) as vpn:
+        vpn.ensure_connected()
+        while True:
+            try:
+                return _fetch_youtube_candidates(
+                    config, channel, pool_size=pool_size, max_duration=0
+                )
+            except Exception as exc:
+                if _is_youtube_bot_error(exc) and vpn.rotate():
+                    continue
+                raise
+
+
+def _download_with_vpn(config: Config, url: str):
+    if not config.wg_configs:
+        return download_video_url(config, url)
+    with WireGuardRotator(config.wg_configs) as vpn:
+        vpn.ensure_connected()
+        while True:
+            try:
+                return download_video_url(config, url)
+            except Exception as exc:
+                if _is_youtube_bot_error(exc) and vpn.rotate():
+                    continue
+                raise
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Publish existing Shorts from your YouTube channel to Instagram Reels one by one "
+            "with the same description, tags, thumbnail, and YouTube links."
+        )
+    )
+    parser.add_argument(
+        "--channel-url",
+        help="YouTube channel or /shorts URL (defaults to IG_YOUTUBE_CHANNEL_URL + /shorts).",
+    )
+    parser.add_argument("--video-url", help="Publish a single YouTube video/Short URL to Instagram.")
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="Maximum number of Shorts to publish in this run (0 = all pending).",
+    )
+    parser.add_argument(
+        "--pool-size",
+        type=int,
+        default=200,
+        help="Maximum number of Shorts to fetch from the YouTube channel (default: 200).",
+    )
+    parser.add_argument(
+        "--delay",
+        type=float,
+        default=15.0,
+        help="Seconds to pause between consecutive Instagram uploads (default: 15).",
+    )
+    parser.add_argument(
+        "--newest-first",
+        action="store_true",
+        help="Publish newest Shorts first instead of oldest-first.",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Publish even if the YouTube video ID is already recorded as synced to Instagram.",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Inspect pending Shorts and print captions/thumbnails without uploading.",
+    )
+    args = parser.parse_args(argv)
+
+    config = Config()
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        print("ffmpeg and ffprobe are required on PATH.", file=sys.stderr)
+        return 1
+
+    if not args.dry_run:
+        if not config.ig_user_id or not config.ig_access_token:
+            print("Error: IG_USER_ID and IG_ACCESS_TOKEN must be configured in .env.", file=sys.stderr)
+            return 1
+        ig_errors = validate_instagram_credentials(config)
+        if ig_errors:
+            for err in ig_errors:
+                print(f"Error: {err}", file=sys.stderr)
+            return 1
+
+    synced_ids = (
+        set()
+        if args.force
+        else instagram_synced_youtube_ids(config.history_path, config.ig_backfill_history_path)
+    )
+
+    if args.video_url:
+        target_urls = [args.video_url.strip()]
+    else:
+        channel_url = args.channel_url or config.ig_youtube_channel_url
+        candidates = _fetch_shorts_list(config, channel_url, pool_size=max(1, args.pool_size))
+        if not args.newest_first:
+            candidates = list(reversed(candidates))
+        pending = [c for c in candidates if c.video_id not in synced_ids]
+        print(
+            f"Found {len(candidates)} YouTube Shorts on {_shorts_channel_url(channel_url)}; "
+            f"{len(pending)} not yet published to Instagram."
+        )
+        if args.limit > 0:
+            pending = pending[: args.limit]
+        target_urls = [c.url for c in pending]
+
+    if not target_urls:
+        print("Nothing to publish: all fetched YouTube Shorts are already synced to Instagram.")
+        return 0
+
+    published = 0
+    for idx, yt_url in enumerate(target_urls, start=1):
+        print(f"\n[{idx}/{len(target_urls)}] Processing {yt_url}")
+        video = _download_with_vpn(config, yt_url)
+        try:
+            if not args.force and video.video_id in synced_ids:
+                print(f"Skipping {video.video_id}: already synced to Instagram.")
+                continue
+
+            caption = build_instagram_caption(
+                title=video.original_title,
+                description=video.original_description,
+                tags=video.tags,
+                youtube_video_id=video.video_id,
+                youtube_channel_url=config.ig_youtube_channel_url,
+            )
+            cover_url = youtube_thumbnail_url(video.video_id)
+
+            if args.dry_run:
+                print(f"Title: {video.original_title}")
+                print(f"Tags ({len(video.tags)}): {', '.join(video.tags)}")
+                print(f"Cover URL: {cover_url or '(video frame fallback)'}")
+                print("--- INSTAGRAM CAPTION ---")
+                print(caption)
+                continue
+
+            media_id, permalink = upload_instagram_reel(
+                config,
+                video.file_path,
+                caption,
+                cover_url=cover_url,
+            )
+            mark_youtube_instagram_synced(
+                config.history_path,
+                config.ig_backfill_history_path,
+                youtube_video_id=video.video_id,
+                instagram_media_id=media_id,
+                title=video.original_title,
+                youtube_url=video.source_url,
+                permalink=permalink,
+            )
+            synced_ids.add(video.video_id)
+            published += 1
+            print(f"Published to Instagram: {permalink or media_id}")
+
+            if idx < len(target_urls) and args.delay > 0:
+                time.sleep(args.delay)
+        finally:
+            video.file_path.unlink(missing_ok=True)
+
+    print(f"\nDone. Published {published} Short(s) to Instagram.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
