@@ -117,7 +117,13 @@ def make_drive_public_url(config: Config, file_id: str) -> str:
         body={"type": "anyone", "role": "reader"},
         fields="id",
     ).execute()
-    return f"https://drive.google.com/uc?export=download&id={file_id}"
+    return f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
+
+
+def delete_drive_file(config: Config, file_id: str) -> None:
+    """Delete a temporary file from Google Drive (best-effort)."""
+    drive = _drive(config)
+    drive.files().delete(fileId=file_id).execute()
 
 
 def youtube_thumbnail_url(video_id: str) -> str | None:
@@ -292,17 +298,21 @@ def _create_reel_container(
     config: Config,
     caption: str,
     *,
+    video_url: str | None = None,
     cover_url: str | None,
     share_to_feed: bool,
-) -> tuple[str, str]:
+) -> tuple[str, str | None]:
     endpoint = f"https://graph.facebook.com/{config.ig_graph_version}/{config.ig_user_id}/media"
     payload = {
         "media_type": "REELS",
-        "upload_type": "resumable",
         "caption": caption,
         "share_to_feed": "true" if share_to_feed else "false",
         "access_token": config.ig_access_token,
     }
+    if video_url:
+        payload["video_url"] = video_url
+    else:
+        payload["upload_type"] = "resumable"
     if cover_url:
         payload["cover_url"] = cover_url
     else:
@@ -313,8 +323,8 @@ def _create_reel_container(
         raise RuntimeError(f"Instagram container creation failed ({resp.status_code}): {resp.text}")
     data = resp.json()
     container_id = str(data.get("id") or "").strip()
-    upload_uri = str(data.get("uri") or "").strip()
-    if not container_id or not upload_uri:
+    upload_uri = str(data.get("uri") or "").strip() or None
+    if not container_id or (not video_url and not upload_uri):
         raise RuntimeError(f"Instagram container response missing id/uri: {data}")
     return container_id, upload_uri
 
@@ -368,17 +378,20 @@ def upload_instagram_reel(
     video_path: Path,
     caption: str,
     *,
+    video_url: str | None = None,
     cover_url: str | None = None,
     share_to_feed: bool | None = None,
     poll_interval: float = 5.0,
     poll_timeout: float = 300.0,
 ) -> tuple[str, str | None]:
-    """Upload a local video to Instagram Reels via Meta's resumable Graph API flow."""
+    """Upload a video to Instagram Reels via hosted video_url or Meta's resumable flow."""
     if not config.ig_user_id or not config.ig_access_token:
         raise RuntimeError("IG_USER_ID and IG_ACCESS_TOKEN must be configured for Instagram upload.")
 
     feed_flag = config.ig_share_to_feed if share_to_feed is None else share_to_feed
-    upload_path, cleanup_temp = _ensure_reel_compatible_mp4(video_path)
+    upload_path, cleanup_temp = (
+        (video_path, False) if video_url else _ensure_reel_compatible_mp4(video_path)
+    )
     try:
         container_id = ""
         last_exc: Exception | None = None
@@ -389,10 +402,13 @@ def upload_instagram_reel(
                 container_id, upload_uri = _create_reel_container(
                     config,
                     caption,
+                    video_url=video_url,
                     cover_url=active_cover,
                     share_to_feed=feed_flag,
                 )
-                _upload_reel_bytes(config, upload_uri, upload_path)
+                if not video_url:
+                    assert upload_uri is not None
+                    _upload_reel_bytes(config, upload_uri, upload_path)
                 _wait_reel_ready(
                     config,
                     container_id,

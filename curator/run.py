@@ -409,6 +409,12 @@ def main(argv: list[str] | None = None) -> int:
                         youtube_channel_url=config.ig_youtube_channel_url,
                     )
                     cover_url: str | None = None
+                    ig_video_url: str | None = None
+                    if drive_video_id:
+                        try:
+                            ig_video_url = make_drive_public_url(config, drive_video_id)
+                        except Exception as exc:
+                            print(f"Could not make Drive video public ({exc}); falling back to resumable upload.")
                     if drive_thumb_id:
                         try:
                             cover_url = make_drive_public_url(config, drive_thumb_id)
@@ -420,6 +426,7 @@ def main(argv: list[str] | None = None) -> int:
                         config,
                         video.file_path,
                         ig_caption,
+                        video_url=ig_video_url,
                         cover_url=cover_url,
                     )
                     print(f"Uploaded to Instagram: {ig_permalink or instagram_media_id}")

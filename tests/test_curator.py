@@ -935,6 +935,8 @@ class CuratorTests(unittest.TestCase):
             cfg.ig_user_id = "17841400000000000"
             cfg.ig_access_token = "tok123"
             cfg.ig_youtube_channel_url = "https://www.youtube.com/@Chinni-Kathalu-3D"
+            cfg.drive_token = tmp_dir / "drive_token.json"
+            cfg.drive_token.write_text("{}", encoding="utf-8")
 
             dl = DownloadedVideo(
                 platform="youtube",
@@ -963,11 +965,18 @@ class CuratorTests(unittest.TestCase):
                 thumb_out.write_bytes(b"jpg")
                 return thumb_out
 
-            def fake_ig(_cfg, _path, caption, cover_url=None):
+            def fake_ig(_cfg, _path, caption, video_url=None, cover_url=None):
                 call_order.append("instagram")
                 self.assertIn("https://www.youtube.com/watch?v=yt_999", caption)
                 self.assertIn("https://www.youtube.com/@Chinni-Kathalu-3D", caption)
-                self.assertEqual(cover_url, "https://drive.google.com/uc?export=download&id=drv_t1")
+                self.assertEqual(
+                    video_url,
+                    "https://drive.usercontent.google.com/download?id=drv_v1&export=download&confirm=t",
+                )
+                self.assertEqual(
+                    cover_url,
+                    "https://drive.usercontent.google.com/download?id=drv_t1&export=download&confirm=t",
+                )
                 return ("ig_777", "https://www.instagram.com/reel/ig_777/")
 
             with (
@@ -981,7 +990,7 @@ class CuratorTests(unittest.TestCase):
                 patch("curator.run.ensure_folder", return_value="folder1"),
                 patch("curator.run.upload_drive", side_effect=["drv_v1", "drv_t1"]),
                 patch("curator.run.upload_youtube", side_effect=lambda *_a: call_order.append("youtube") or "yt_999"),
-                patch("curator.run.make_drive_public_url", return_value="https://drive.google.com/uc?export=download&id=drv_t1"),
+                patch("curator.run.make_drive_public_url", side_effect=lambda _c, fid: f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"),
                 patch("curator.run.upload_instagram_reel", side_effect=fake_ig),
             ):
                 rc = curator_run.main([])
@@ -1009,6 +1018,8 @@ class CuratorTests(unittest.TestCase):
             cfg.ig_user_id = "17841400000000000"
             cfg.ig_access_token = "tok123"
             cfg.ig_youtube_channel_url = "https://www.youtube.com/@Chinni-Kathalu-3D"
+            cfg.drive_token = tmp_dir / "drive_token.json"
+            cfg.drive_token.write_text("{}", encoding="utf-8")
 
             record_post(
                 cfg.history_path,
@@ -1063,7 +1074,7 @@ class CuratorTests(unittest.TestCase):
                     file_path=p,
                 )
 
-            def fake_ig(_cfg, path: Path, caption: str, cover_url=None):
+            def fake_ig(_cfg, path: Path, caption: str, video_url=None, cover_url=None):
                 uploaded.append((path.stem, caption, cover_url))
                 return (f"ig_{path.stem}", f"https://www.instagram.com/reel/{path.stem}/")
 
@@ -1074,9 +1085,15 @@ class CuratorTests(unittest.TestCase):
                 patch("curator.youtube_to_instagram._fetch_shorts_list", return_value=candidates),
                 patch("curator.youtube_to_instagram._download_with_vpn", side_effect=fake_dl),
                 patch("curator.youtube_to_instagram.youtube_thumbnail_url", side_effect=lambda vid: f"https://i.ytimg.com/vi/{vid}/maxresdefault.jpg"),
+                patch("curator.youtube_to_instagram.ensure_folder", return_value="folder1"),
+                patch("curator.youtube_to_instagram.upload_drive", side_effect=["tmp_drv_1", "tmp_drv_2"]),
+                patch("curator.youtube_to_instagram.make_drive_public_url", side_effect=lambda _c, fid: f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"),
+                patch("curator.youtube_to_instagram.delete_drive_file") as mock_del_drive,
                 patch("curator.youtube_to_instagram.upload_instagram_reel", side_effect=fake_ig),
             ):
                 rc = backfill.main(["--delay", "0"])
+
+            self.assertEqual(mock_del_drive.call_count, 2)
 
             self.assertEqual(rc, 0)
             self.assertEqual([u[0] for u in uploaded], ["yt_old", "yt_new"])

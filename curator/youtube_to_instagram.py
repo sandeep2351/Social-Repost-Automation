@@ -6,9 +6,13 @@ import sys
 import time
 
 from .config import Config
-from .history import instagram_synced_youtube_ids, mark_youtube_instagram_synced
+from .history import instagram_synced_youtube_ids, load_history, mark_youtube_instagram_synced
 from .publish import (
     build_instagram_caption,
+    delete_drive_file,
+    ensure_folder,
+    make_drive_public_url,
+    upload_drive,
     upload_instagram_reel,
     validate_instagram_credentials,
     youtube_thumbnail_url,
@@ -136,6 +140,11 @@ def main(argv: list[str] | None = None) -> int:
         if args.force
         else instagram_synced_youtube_ids(config.history_path, config.ig_backfill_history_path)
     )
+    existing_drive_ids = {
+        str(item["youtube_video_id"]).strip(): str(item["drive_video_id"]).strip()
+        for item in load_history(config.history_path)["posted"]
+        if isinstance(item, dict) and item.get("youtube_video_id") and item.get("drive_video_id")
+    }
 
     if args.video_url:
         target_urls = [args.video_url.strip()]
@@ -183,12 +192,38 @@ def main(argv: list[str] | None = None) -> int:
                 print(caption)
                 continue
 
-            media_id, permalink = upload_instagram_reel(
-                config,
-                video.file_path,
-                caption,
-                cover_url=cover_url,
-            )
+            ig_video_url: str | None = None
+            temp_drive_id: str | None = None
+            existing_drive_id = existing_drive_ids.get(video.video_id)
+            if existing_drive_id:
+                try:
+                    ig_video_url = make_drive_public_url(config, existing_drive_id)
+                except Exception as exc:
+                    print(f"Could not reuse Drive file {existing_drive_id} ({exc}); uploading temporary file.")
+            if not ig_video_url and config.drive_token.exists():
+                folder_id = ensure_folder(config)
+                temp_drive_id = upload_drive(
+                    config,
+                    video.file_path,
+                    folder_id,
+                    remote_name=f"_tmp_ig_{video.video_id}.mp4",
+                )
+                ig_video_url = make_drive_public_url(config, temp_drive_id)
+
+            try:
+                media_id, permalink = upload_instagram_reel(
+                    config,
+                    video.file_path,
+                    caption,
+                    video_url=ig_video_url,
+                    cover_url=cover_url,
+                )
+            finally:
+                if temp_drive_id:
+                    try:
+                        delete_drive_file(config, temp_drive_id)
+                    except Exception as exc:
+                        print(f"Warning: could not delete temp Drive file {temp_drive_id}: {exc}")
             mark_youtube_instagram_synced(
                 config.history_path,
                 config.ig_backfill_history_path,
