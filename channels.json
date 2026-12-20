@@ -163,6 +163,13 @@
       "url": "https://www.instagram.com/stories_by_bobby/",
       "niche": "stories",
       "enabled": true
+    },
+    {
+      "name": "bs_xplains",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/bs_xplains/",
+      "niche": "stories",
+      "enabled": true
     }
   ]
 }
