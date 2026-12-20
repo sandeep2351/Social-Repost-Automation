@@ -123,6 +123,13 @@
       "enabled": true
     },
     {
+      "name": "Asalu Logic",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@AsaluLogic/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
@@ -140,6 +147,20 @@
       "name": "toonmagicai_13",
       "platform": "instagram",
       "url": "https://www.instagram.com/toonmagicai_13/",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "telugu_explainer",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/telugu_explainer/",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
+      "name": "stories_by_bobby",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/stories_by_bobby/",
       "niche": "stories",
       "enabled": true
     }
