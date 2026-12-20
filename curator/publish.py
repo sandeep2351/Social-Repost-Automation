@@ -392,7 +392,7 @@ def upload_instagram_reel(
     video_url: str | None = None,
     cover_url: str | None = None,
     share_to_feed: bool | None = None,
-    poll_interval: float = 5.0,
+    poll_interval: float = 10.0,
     poll_timeout: float = 300.0,
 ) -> tuple[str, str | None]:
     """Upload a video to Instagram Reels via hosted video_url or Meta's resumable flow."""
@@ -430,7 +430,9 @@ def upload_instagram_reel(
                 break
             except Exception as exc:
                 last_exc = exc
-                if active_cover and idx == 0:
+                msg_low = str(exc).lower()
+                is_rate_limit = "request limit reached" in msg_low or '"code":4' in msg_low
+                if active_cover and idx == 0 and not is_rate_limit:
                     print(
                         f"Instagram upload with cover_url failed ({exc}); retrying with video frame thumbnail..."
                     )

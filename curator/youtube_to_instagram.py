@@ -248,6 +248,15 @@ def main(argv: list[str] | None = None) -> int:
                     video_url=ig_video_url,
                     cover_url=cover_url,
                 )
+            except Exception as exc:
+                msg_low = str(exc).lower()
+                if "request limit reached" in msg_low or '"code":4' in msg_low:
+                    print(
+                        f"\nInstagram API rate limit reached after publishing {published} Short(s) in this run ({exc}). "
+                        "Progress has been saved; re-run this script after ~1 hour (or next day if daily quota) to resume."
+                    )
+                    return 0
+                raise
             finally:
                 ig_cover_path.unlink(missing_ok=True)
                 for tmp_id in (temp_drive_id, temp_cover_drive_id):
