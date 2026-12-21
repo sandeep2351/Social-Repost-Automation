@@ -130,6 +130,13 @@
       "enabled": true
     },
     {
+      "name": "BS Xplains",
+      "platform": "youtube",
+      "url": "https://www.youtube.com/@BSXplains1601/shorts",
+      "niche": "stories",
+      "enabled": true
+    },
+    {
       "name": "storynungs",
       "platform": "instagram",
       "url": "https://www.instagram.com/storynungs/",
