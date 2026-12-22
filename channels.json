@@ -177,6 +177,13 @@
       "url": "https://www.instagram.com/bs_xplains/",
       "niche": "stories",
       "enabled": true
+    },
+    {
+      "name": "factsdecoded.in",
+      "platform": "instagram",
+      "url": "https://www.instagram.com/factsdecoded.in/",
+      "niche": "stories",
+      "enabled": true
     }
   ]
 }
