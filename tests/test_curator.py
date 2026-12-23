@@ -1094,6 +1094,50 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual(saved[0]["youtube_video_id"], "yt_888")
             self.assertNotIn("instagram_media_id", saved[0])
 
+    def test_pick_and_download_crawls_only_one_platform_and_one_random_account(self) -> None:
+        from unittest.mock import patch
+
+        from curator.sources import pick_and_download
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            cfg = Config()
+            cfg.channels_path = tmp_dir / "channels.json"
+            cfg.channels_path.write_text(
+                json.dumps(
+                    {
+                        "selection": {
+                            "retry_other_channels_on_failure": False,
+                            "retry_other_platforms": False,
+                            "platform_weights": {"youtube": 14, "instagram": 6},
+                        },
+                        "channels": [
+                            {"name": "YT1", "platform": "youtube", "url": "@yt1", "enabled": True},
+                            {"name": "YT2", "platform": "youtube", "url": "@yt2", "enabled": True},
+                            {"name": "IG1", "platform": "instagram", "url": "@ig1", "enabled": True},
+                            {"name": "IG2", "platform": "instagram", "url": "@ig2", "enabled": True},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+
+            crawled: list[str] = []
+
+            def fake_fetch(_cfg, ch, **_kwargs):
+                crawled.append(ch.name)
+                return []
+
+            with (
+                patch("curator.sources.fetch_channel_candidates", side_effect=fake_fetch),
+                patch("curator.sources.choose_platform_order", return_value=["instagram", "youtube"]),
+            ):
+                with self.assertRaises(RuntimeError):
+                    pick_and_download(cfg, set(), rng=random.Random(0))
+
+            self.assertEqual(len(crawled), 1)
+            self.assertIn(crawled[0], {"IG1", "IG2"})
+
     def test_youtube_to_instagram_backfill_skips_synced_and_publishes_oldest_first(self) -> None:
         from unittest.mock import patch
 

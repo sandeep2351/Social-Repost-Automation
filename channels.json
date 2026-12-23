@@ -2,7 +2,8 @@
   "selection": {
     "recent_pool_size": 30,
     "max_duration_seconds": 0,
-    "retry_other_channels_on_failure": true,
+    "retry_other_channels_on_failure": false,
+    "retry_other_platforms": false,
     "combine_parts": false,
     "platform_weights": {
       "youtube": 14,

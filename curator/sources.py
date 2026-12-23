@@ -1090,7 +1090,8 @@ def pick_and_download(
 
     pool_size = max(1, int(selection.get("recent_pool_size", 30)))
     max_duration = max(0, int(selection.get("max_duration_seconds", 0)))
-    retry_others = bool(selection.get("retry_other_channels_on_failure", True))
+    retry_others = bool(selection.get("retry_other_channels_on_failure", False))
+    retry_other_platforms = bool(selection.get("retry_other_platforms", False))
     combine_parts = bool(selection.get("combine_parts", False))
     platform_weights = selection.get("platform_weights") or {"youtube": 14, "instagram": 6}
 
@@ -1104,9 +1105,12 @@ def pick_and_download(
     plat_order = choose_platform_order(
         list(by_platform.keys()), platform_weights, platform_counts, rand
     )
-    order: list[ChannelSource] = []
-    for plat in plat_order:
-        order.extend(by_platform[plat])
+    if retry_other_platforms:
+        order: list[ChannelSource] = []
+        for plat in plat_order:
+            order.extend(by_platform[plat])
+    else:
+        order = list(by_platform[plat_order[0]])
     if not retry_others:
         order = order[:1]
 
