@@ -303,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             for err in auth_errors:
                 print(f"Error: {err}", file=sys.stderr)
             return 1
-    if need_instagram:
+    if need_instagram and not need_google:
         ig_errors = validate_instagram_credentials(config)
         if ig_errors:
             for err in ig_errors:
@@ -409,6 +409,9 @@ def main(argv: list[str] | None = None) -> int:
             if config.post_to_instagram:
                 temp_ig_cover_id: str | None = None
                 try:
+                    ig_errors = validate_instagram_credentials(config)
+                    if ig_errors:
+                        raise RuntimeError("; ".join(ig_errors))
                     ig_caption = build_instagram_caption(
                         title=metadata.title,
                         description=metadata.description,

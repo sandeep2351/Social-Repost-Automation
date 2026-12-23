@@ -1019,6 +1019,81 @@ class CuratorTests(unittest.TestCase):
             self.assertEqual(saved[0]["youtube_video_id"], "yt_999")
             self.assertEqual(saved[0]["instagram_media_id"], "ig_777")
 
+    def test_main_uploads_youtube_before_instagram_validation_and_records_on_ig_error(self) -> None:
+        from unittest.mock import patch
+
+        from curator import run as curator_run
+        from curator.history import load_history
+        from curator.metadata import VideoMetadata
+        from curator.sources import DownloadedVideo
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_dir = Path(tmp)
+            vid = tmp_dir / "clip.mp4"
+            vid.write_bytes(b"video")
+
+            cfg = Config()
+            cfg.state_dir = tmp_dir / "state"
+            cfg.history_path = cfg.state_dir / "posted_history.json"
+            cfg.client_secret = tmp_dir / "client_secret.json"
+            cfg.drive_token = tmp_dir / "drive_token.json"
+            cfg.youtube_token = tmp_dir / "youtube_token.json"
+            for p in (cfg.client_secret, cfg.drive_token, cfg.youtube_token):
+                p.write_text("{}", encoding="utf-8")
+            cfg.post_to_drive = True
+            cfg.post_to_youtube = True
+            cfg.post_to_instagram = True
+            cfg.add_watermark = False
+            cfg.ig_user_id = "17841400000000000"
+            cfg.ig_access_token = "tok123"
+
+            dl = DownloadedVideo(
+                platform="youtube",
+                video_id="src456",
+                source_url="https://www.youtube.com/watch?v=src456",
+                channel_name="Demo Channel",
+                channel_url="https://www.youtube.com/@demo/shorts",
+                niche="stories",
+                original_title="Demo",
+                original_description="Desc",
+                uploader="Demo",
+                duration=30.0,
+                tags=["Story"],
+                file_path=vid,
+            )
+            meta = VideoMetadata(
+                title="Curated Title",
+                description="Curated desc",
+                tags=["Story"],
+                thumbnail_headline="HOOK LINE",
+                model_used="test",
+            )
+
+            def fake_thumb(_v, _h, _k, thumb_out: Path):
+                thumb_out.write_bytes(b"jpg")
+                return thumb_out
+
+            with (
+                patch("curator.run.Config", return_value=cfg),
+                patch("curator.run.shutil.which", return_value="/usr/bin/ffmpeg"),
+                patch("curator.run.validate_credentials", return_value=[]),
+                patch("curator.run.validate_instagram_credentials", return_value=["API access blocked (5258005)"]),
+                patch("curator.run.pick_and_download", return_value=[dl]),
+                patch("curator.run.generate_metadata", return_value=meta),
+                patch("curator.run.render_thumbnail", side_effect=fake_thumb),
+                patch("curator.run.render_instagram_cover", side_effect=fake_thumb),
+                patch("curator.run.ensure_folder", return_value="folder1"),
+                patch("curator.run.upload_drive", side_effect=["drv_v2", "drv_t2"]),
+                patch("curator.run.upload_youtube", return_value="yt_888"),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "5258005"):
+                    curator_run.main([])
+
+            saved = load_history(cfg.history_path)["posted"]
+            self.assertEqual(len(saved), 1)
+            self.assertEqual(saved[0]["youtube_video_id"], "yt_888")
+            self.assertNotIn("instagram_media_id", saved[0])
+
     def test_youtube_to_instagram_backfill_skips_synced_and_publishes_oldest_first(self) -> None:
         from unittest.mock import patch
 
