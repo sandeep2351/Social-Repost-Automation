@@ -256,7 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--check", action="store_true", help="Verify tools, tokens, and channels.")
     parser.add_argument("--auth", action="store_true", help="Run Google OAuth sign-in for YouTube and Drive.")
-    parser.add_argument("--schedule", action="store_true", help="Install macOS LaunchAgent (10:00 and 18:00 local time).")
+    parser.add_argument("--schedule", action="store_true", help="Install macOS LaunchAgent (10:00 AM local time).")
     parser.add_argument("--unschedule", action="store_true", help="Remove macOS LaunchAgent.")
     parser.add_argument(
         "--dry-run",

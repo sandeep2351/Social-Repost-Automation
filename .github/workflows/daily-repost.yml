@@ -1,8 +1,10 @@
-# Triggered twice daily via external scheduler (cron-job.org) calling workflow_dispatch
-# at 10:00 AM IST and 06:00 PM IST, or manually from the GitHub Actions tab.
+# Runs once daily at 10:00 AM IST (04:30 UTC) via GitHub Actions schedule,
+# or manually / externally via workflow_dispatch.
 name: Daily Social Video Repost
 
 on:
+  schedule:
+    - cron: "30 4 * * *"
   workflow_dispatch:
     inputs:
       dry_run:

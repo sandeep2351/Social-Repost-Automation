@@ -1,4 +1,4 @@
-"""Install or remove a local macOS LaunchAgent that runs twice daily (10:00 AM & 6:00 PM)."""
+"""Install or remove a local macOS LaunchAgent that runs once daily at 10:00 AM."""
 
 from pathlib import Path
 import plistlib
@@ -19,7 +19,7 @@ def _python() -> str:
 
 
 def install() -> None:
-    """Install and load a LaunchAgent running at 10:00 and 18:00 local Mac time."""
+    """Install and load a LaunchAgent running once daily at 10:00 local Mac time."""
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     # Sync git history before/after so Mac and GitHub Actions never duplicate uploads.
     shell_cmd = (
@@ -35,7 +35,6 @@ def install() -> None:
         "WorkingDirectory": str(PROJECT_ROOT),
         "StartCalendarInterval": [
             {"Hour": 10, "Minute": 0},
-            {"Hour": 18, "Minute": 0},
         ],
         "StandardOutPath": str(LOG_DIR / "curator.log"),
         "StandardErrorPath": str(LOG_DIR / "curator.err"),
@@ -44,7 +43,7 @@ def install() -> None:
     PLIST_PATH.write_bytes(plistlib.dumps(payload))
     subprocess.run(["launchctl", "unload", str(PLIST_PATH)], check=False)
     subprocess.run(["launchctl", "load", str(PLIST_PATH)], check=True)
-    print(f"Installed macOS schedule: {PLIST_PATH} (runs at 10:00 and 18:00 when Mac is awake).")
+    print(f"Installed macOS schedule: {PLIST_PATH} (runs once daily at 10:00 AM when Mac is awake).")
 
 
 def remove() -> None:

@@ -73,13 +73,13 @@ Backfill existing Shorts from your YouTube channel to Instagram Reels one by one
 
 ## 3. GitHub Actions Daily Schedule
 
-Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` is triggered via `workflow_dispatch` (by your `cron-job.org` schedule at **10:00 AM IST** and **6:00 PM IST**, or manually via **Run workflow**).
+Push this project to a GitHub repository. The workflow `.github/workflows/daily-repost.yml` runs once daily at **10:00 AM IST** (`04:30 UTC` via GitHub Actions `schedule`, or manually via **Run workflow**).
 
 > **Important for YouTube downloads on GitHub Actions**: GitHub's cloud runner IPs trigger YouTube's *"Sign in to confirm you're not a bot"* check unless `YT_COOKIES_TXT` is set. Export YouTube cookies from Chrome on your Mac and upload them to GitHub Secrets:
 > ```bash
 > .venv/bin/yt-dlp --cookies-from-browser chrome --cookies /tmp/yt_cookies.txt --skip-download "https://www.youtube.com/watch?v=rRiikBLSXY8" && gh secret set YT_COOKIES_TXT < /tmp/yt_cookies.txt && rm -f /tmp/yt_cookies.txt
 > ```
-> Alternatively, install the macOS local schedule (`10:00 AM` & `6:00 PM` when your Mac is awake) which downloads YouTube without cookies:
+> Alternatively, install the macOS local schedule (`10:00 AM` daily when your Mac is awake) which downloads YouTube without cookies:
 > ```bash
 > .venv/bin/python -m curator.run --schedule
 > ```
