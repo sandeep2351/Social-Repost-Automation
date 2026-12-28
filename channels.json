@@ -26,13 +26,6 @@
       "enabled": true
     },
     {
-      "name": "Anduke Mari",
-      "platform": "youtube",
-      "url": "https://www.youtube.com/@AndukeMari/shorts",
-      "niche": "stories",
-      "enabled": true
-    },
-    {
       "name": "Ammamaa Kathaalu",
       "platform": "youtube",
       "url": "https://www.youtube.com/@AmmamaaKathaalu/shorts",
@@ -75,13 +68,6 @@
       "enabled": true
     },
     {
-      "name": "Blazing Owl Telugu",
-      "platform": "youtube",
-      "url": "https://www.youtube.com/@BlazingOwlTelugu/shorts",
-      "niche": "stories",
-      "enabled": false
-    },
-    {
       "name": "CV Telugu 23",
       "platform": "youtube",
       "url": "https://www.youtube.com/@CVTelugu.23/shorts",
@@ -110,13 +96,6 @@
       "enabled": true
     },
     {
-      "name": "Kosamerupu Kathalu",
-      "platform": "youtube",
-      "url": "https://www.youtube.com/@KosamerupuKathalu/shorts",
-      "niche": "stories",
-      "enabled": true
-    },
-    {
       "name": "Venky Khazana",
       "platform": "youtube",
       "url": "https://www.youtube.com/@VenkyKhazana-e5k/shorts",
@@ -138,23 +117,9 @@
       "enabled": true
     },
     {
-      "name": "storynungs",
-      "platform": "instagram",
-      "url": "https://www.instagram.com/storynungs/",
-      "niche": "stories",
-      "enabled": false
-    },
-    {
       "name": "aicreate148",
       "platform": "instagram",
       "url": "https://www.instagram.com/aicreate148/",
-      "niche": "stories",
-      "enabled": true
-    },
-    {
-      "name": "toonmagicai_13",
-      "platform": "instagram",
-      "url": "https://www.instagram.com/toonmagicai_13/",
       "niche": "stories",
       "enabled": true
     },
